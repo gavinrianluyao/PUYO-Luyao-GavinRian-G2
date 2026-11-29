@@ -6,6 +6,7 @@ from django.test import TestCase
 from django.urls import reverse
 
 from accounts.models import CustomUser, Owner, Student
+from dashboard.forms import TenancyUpdateForm
 from dashboard.models import BoardingHouse, Room, Tenancy
 
 
@@ -158,6 +159,84 @@ class RoomAssignmentTests(TestCase):
                 monthly_rent=Decimal("3000.00"),
             )
             tenancy.clean()
+
+    def test_cannot_reactivate_ended_tenancy_in_full_room(self):
+        Tenancy.objects.create(
+            student=self.student1,
+            room=self.room,
+            start_date=date.today(),
+            monthly_rent=Decimal("3500.00"),
+        )
+        Tenancy.objects.create(
+            student=self.student2,
+            room=self.room,
+            start_date=date.today(),
+            monthly_rent=Decimal("3500.00"),
+        )
+        ended_tenancy = Tenancy.objects.create(
+            student=self.student3,
+            room=self.room,
+            start_date=date.today(),
+            end_date=date.today(),
+            monthly_rent=Decimal("3500.00"),
+            status=Tenancy.Status.ENDED,
+        )
+
+        form = TenancyUpdateForm(
+            data={
+                "monthly_rent": "3500.00",
+                "start_date": str(date.today()),
+                "end_date": "",
+                "status": Tenancy.Status.ACTIVE,
+            },
+            instance=ended_tenancy,
+        )
+        self.assertFalse(form.is_valid())
+
+        ended_tenancy.status = Tenancy.Status.ACTIVE
+        with self.assertRaises(ValidationError):
+            ended_tenancy.save()
+
+        ended_tenancy.refresh_from_db()
+        self.assertEqual(ended_tenancy.status, Tenancy.Status.ENDED)
+
+    def test_cannot_reactivate_ended_tenancy_in_unavailable_room(self):
+        unavailable_room = Room.objects.create(
+            house=self.house,
+            room_number="105",
+            capacity=2,
+            monthly_rate=Decimal("3500.00"),
+            status=Room.Status.MAINTENANCE,
+        )
+        ended_tenancy = Tenancy.objects.create(
+            student=self.student1,
+            room=unavailable_room,
+            start_date=date.today(),
+            end_date=date.today(),
+            monthly_rent=Decimal("3500.00"),
+            status=Tenancy.Status.ENDED,
+        )
+
+        ended_tenancy.status = Tenancy.Status.ACTIVE
+        with self.assertRaises(ValidationError):
+            ended_tenancy.save()
+
+    def test_can_reactivate_ended_tenancy_when_room_is_available(self):
+        ended_tenancy = Tenancy.objects.create(
+            student=self.student1,
+            room=self.room,
+            start_date=date.today(),
+            end_date=date.today(),
+            monthly_rent=Decimal("3500.00"),
+            status=Tenancy.Status.ENDED,
+        )
+
+        ended_tenancy.status = Tenancy.Status.ACTIVE
+        ended_tenancy.end_date = None
+        ended_tenancy.save()
+
+        ended_tenancy.refresh_from_db()
+        self.assertEqual(ended_tenancy.status, Tenancy.Status.ACTIVE)
 
     def test_student_can_only_have_one_active_tenancy(self):
         """BR-017: A student can have only one active tenancy at a time."""
