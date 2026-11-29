@@ -208,13 +208,19 @@ class Tenancy(models.Model):
 
             # Room availability and capacity checks for new tenancy or room reassignment
             if hasattr(self, "room") and self.room:
-                if not self.pk or (
-                    self.pk
-                    and Tenancy.objects.filter(
-                        pk=self.pk, room=self.room
-                    ).count()
-                    == 0
-                ):
+                previous = (
+                    Tenancy.objects.filter(pk=self.pk)
+                    .values("status", "room_id")
+                    .first()
+                    if self.pk
+                    else None
+                )
+                requires_assignment = (
+                    previous is None
+                    or previous["status"] != self.Status.ACTIVE
+                    or previous["room_id"] != self.room_id
+                )
+                if requires_assignment:
                     # BR-013: A room can be assigned to a student only if its status is Available.
                     if self.room.status != Room.Status.AVAILABLE:
                         raise ValidationError(
