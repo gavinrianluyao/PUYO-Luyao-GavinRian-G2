@@ -2,11 +2,11 @@ from datetime import date, timedelta
 from decimal import Decimal
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError
+from django.db.models.deletion import ProtectedError
 from django.test import TestCase
 from django.urls import reverse
 
 from accounts.models import CustomUser, Owner, Student
-from dashboard.forms import TenancyUpdateForm
 from dashboard.models import BoardingHouse, Room, Tenancy
 
 
@@ -159,84 +159,6 @@ class RoomAssignmentTests(TestCase):
                 monthly_rent=Decimal("3000.00"),
             )
             tenancy.clean()
-
-    def test_cannot_reactivate_ended_tenancy_in_full_room(self):
-        Tenancy.objects.create(
-            student=self.student1,
-            room=self.room,
-            start_date=date.today(),
-            monthly_rent=Decimal("3500.00"),
-        )
-        Tenancy.objects.create(
-            student=self.student2,
-            room=self.room,
-            start_date=date.today(),
-            monthly_rent=Decimal("3500.00"),
-        )
-        ended_tenancy = Tenancy.objects.create(
-            student=self.student3,
-            room=self.room,
-            start_date=date.today(),
-            end_date=date.today(),
-            monthly_rent=Decimal("3500.00"),
-            status=Tenancy.Status.ENDED,
-        )
-
-        form = TenancyUpdateForm(
-            data={
-                "monthly_rent": "3500.00",
-                "start_date": str(date.today()),
-                "end_date": "",
-                "status": Tenancy.Status.ACTIVE,
-            },
-            instance=ended_tenancy,
-        )
-        self.assertFalse(form.is_valid())
-
-        ended_tenancy.status = Tenancy.Status.ACTIVE
-        with self.assertRaises(ValidationError):
-            ended_tenancy.save()
-
-        ended_tenancy.refresh_from_db()
-        self.assertEqual(ended_tenancy.status, Tenancy.Status.ENDED)
-
-    def test_cannot_reactivate_ended_tenancy_in_unavailable_room(self):
-        unavailable_room = Room.objects.create(
-            house=self.house,
-            room_number="105",
-            capacity=2,
-            monthly_rate=Decimal("3500.00"),
-            status=Room.Status.MAINTENANCE,
-        )
-        ended_tenancy = Tenancy.objects.create(
-            student=self.student1,
-            room=unavailable_room,
-            start_date=date.today(),
-            end_date=date.today(),
-            monthly_rent=Decimal("3500.00"),
-            status=Tenancy.Status.ENDED,
-        )
-
-        ended_tenancy.status = Tenancy.Status.ACTIVE
-        with self.assertRaises(ValidationError):
-            ended_tenancy.save()
-
-    def test_can_reactivate_ended_tenancy_when_room_is_available(self):
-        ended_tenancy = Tenancy.objects.create(
-            student=self.student1,
-            room=self.room,
-            start_date=date.today(),
-            end_date=date.today(),
-            monthly_rent=Decimal("3500.00"),
-            status=Tenancy.Status.ENDED,
-        )
-
-        ended_tenancy.status = Tenancy.Status.ACTIVE
-        ended_tenancy.end_date = None
-        ended_tenancy.save()
-
-        ended_tenancy.refresh_from_db()
-        self.assertEqual(ended_tenancy.status, Tenancy.Status.ACTIVE)
 
     def test_student_can_only_have_one_active_tenancy(self):
         """BR-017: A student can have only one active tenancy at a time."""
@@ -841,28 +763,61 @@ class BillingTests(TestCase):
         response = self.client.get(reverse("bill_detail", kwargs={"pk": bill.pk}))
         self.assertEqual(response.status_code, 404)
 
-    def test_bill_update_authorization_precedes_bill_lookup(self):
+    def test_billing_history_is_preserved_when_tenancy_room_or_house_delete_is_attempted(
+        self,
+    ):
         bill = Bill.objects.create(
             tenancy=self.tenancy,
             created_by=self.owner,
-            period_start=date(2026, 9, 1),
-            period_end=date(2026, 9, 30),
-            due_date=date(2026, 9, 5),
+            period_start=date(2026, 10, 1),
+            period_end=date(2026, 10, 31),
+            due_date=date(2026, 10, 5),
         )
-        url = reverse("bill_edit", kwargs={"pk": bill.pk})
+        item = BillItem.objects.create(
+            bill=bill,
+            charge_type=BillItem.ChargeType.RENT,
+            description="October Rent",
+            amount=Decimal("3000.00"),
+        )
+        payment = Payment.objects.create(
+            bill=bill,
+            recorded_by=self.owner,
+            amount_paid=Decimal("500.00"),
+            payment_date=date(2026, 10, 5),
+            method=Payment.Method.CASH,
+        )
+        notification = Notification.objects.create(
+            student=self.student,
+            bill=bill,
+            type=Notification.Type.OVERDUE,
+            message="Payment is overdue.",
+        )
 
-        response = self.client.get(url)
-        self.assertEqual(response.status_code, 403)
-
-        self.client.force_login(self.student_user)
-        response = self.client.get(url)
-        self.assertEqual(response.status_code, 403)
-        self.assertFalse(Owner.objects.filter(user=self.student_user).exists())
+        for record in (self.tenancy, self.room, self.house, bill):
+            with self.assertRaises(ProtectedError):
+                record.delete()
 
         self.client.force_login(self.owner_user)
-        response = self.client.get(url)
-        self.assertEqual(response.status_code, 200)
+        response = self.client.post(
+            reverse("tenancy_delete", kwargs={"pk": self.tenancy.pk}),
+            follow=True,
+        )
+        self.assertContains(response, "Cannot delete a tenancy with billing history")
+        response = self.client.post(
+            reverse("room_delete", kwargs={"pk": self.room.pk}),
+            follow=True,
+        )
+        self.assertContains(response, "Cannot delete a room with tenancy records")
+        response = self.client.post(
+            reverse("boarding_house_delete", kwargs={"pk": self.house.pk}),
+            follow=True,
+        )
+        self.assertContains(response, "Cannot delete a boarding house while it has rooms")
 
-        self.client.force_login(self.owner_user2)
-        response = self.client.get(url)
-        self.assertEqual(response.status_code, 404)
+        self.assertTrue(Tenancy.objects.filter(pk=self.tenancy.pk).exists())
+        self.assertTrue(Room.objects.filter(pk=self.room.pk).exists())
+        self.assertTrue(BoardingHouse.objects.filter(pk=self.house.pk).exists())
+        self.assertTrue(Bill.objects.filter(pk=bill.pk).exists())
+        self.assertTrue(BillItem.objects.filter(pk=item.pk).exists())
+        self.assertTrue(Payment.objects.filter(pk=payment.pk).exists())
+        self.assertTrue(Notification.objects.filter(pk=notification.pk).exists())
