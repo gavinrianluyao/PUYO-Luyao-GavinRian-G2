@@ -1,5 +1,6 @@
 from datetime import date, timedelta
 from decimal import Decimal
+from unittest.mock import patch
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError
 from django.db.models.deletion import ProtectedError
@@ -636,6 +637,26 @@ class BillingTests(TestCase):
             )
             duplicate_bill.clean()
 
+    def test_voided_bill_does_not_block_reissue_for_same_period(self):
+        bill = Bill.objects.create(
+            tenancy=self.tenancy,
+            created_by=self.owner,
+            period_start=date(2026, 4, 1),
+            period_end=date(2026, 4, 30),
+            due_date=date(2026, 4, 5),
+        )
+        bill.void_bill()
+
+        replacement = Bill.objects.create(
+            tenancy=self.tenancy,
+            created_by=self.owner,
+            period_start=date(2026, 4, 1),
+            period_end=date(2026, 4, 30),
+            due_date=date(2026, 4, 5),
+        )
+
+        self.assertNotEqual(bill.pk, replacement.pk)
+
     def test_payment_recording_and_status_transitions(self):
         """BR-030, BR-033, BR-035: Partial & Full payment updates bill status."""
         period_start = date.today() + timedelta(days=30)
@@ -673,7 +694,8 @@ class BillingTests(TestCase):
                 payment_date=date(2026, 5, 10),
                 method=Payment.Method.CASH,
             )
-            p_excess.clean()
+            p_excess.save()
+        self.assertEqual(bill.payments.count(), 1)
 
         # 3. Complete payment
         Payment.objects.create(
@@ -843,6 +865,64 @@ class BillingTests(TestCase):
         self.client.force_login(self.owner_user2)
         response = self.client.get(reverse("bill_detail", kwargs={"pk": bill.pk}))
         self.assertEqual(response.status_code, 404)
+
+    def test_student_billing_pages_require_student_role(self):
+        bill = Bill.objects.create(
+            tenancy=self.tenancy,
+            created_by=self.owner,
+            period_start=date(2026, 9, 1),
+            period_end=date(2026, 9, 30),
+            due_date=date(2026, 9, 5),
+        )
+        BillItem.objects.create(
+            bill=bill,
+            charge_type=BillItem.ChargeType.RENT,
+            amount=Decimal("3000.00"),
+        )
+        self.client.force_login(self.owner_user)
+
+        for url in (
+            reverse("student_bill_list"),
+            reverse("student_bill_detail", kwargs={"pk": bill.pk}),
+            reverse("notification_list"),
+        ):
+            response = self.client.get(url)
+            self.assertEqual(response.status_code, 403)
+
+        self.client.force_login(self.student_user)
+        response = self.client.get(
+            reverse("student_bill_detail", kwargs={"pk": bill.pk})
+        )
+        self.assertEqual(response.status_code, 200)
+
+    def test_bill_creation_rolls_back_if_initial_charge_fails(self):
+        self.client.force_login(self.owner_user)
+        with patch.object(
+            BillItem,
+            "save",
+            side_effect=ValidationError("Unable to save initial charge."),
+        ):
+            with self.assertRaises(ValidationError):
+                self.client.post(
+                    reverse("bill_add"),
+                    {
+                        "tenancy": self.tenancy.pk,
+                        "period_start": "2026-11-01",
+                        "period_end": "2026-11-30",
+                        "due_date": "2026-11-05",
+                        "charge_type": BillItem.ChargeType.RENT,
+                        "charge_description": "November Rent",
+                        "charge_amount": "3000.00",
+                    },
+                )
+
+        self.assertFalse(
+            Bill.objects.filter(
+                tenancy=self.tenancy,
+                period_start=date(2026, 11, 1),
+                period_end=date(2026, 11, 30),
+            ).exists()
+        )
 
     def test_billing_history_is_preserved_when_tenancy_room_or_house_delete_is_attempted(
         self,
