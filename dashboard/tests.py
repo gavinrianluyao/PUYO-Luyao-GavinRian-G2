@@ -4,7 +4,7 @@ from unittest.mock import patch
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models.deletion import ProtectedError
-from django.test import TestCase
+from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
 from accounts.models import CustomUser, Owner, Student
@@ -1268,3 +1268,28 @@ class BillingTests(TestCase):
         self.assertEqual(payment_response.status_code, 404)
         self.assertTrue(BillItem.objects.filter(pk=item.pk).exists())
         self.assertTrue(Payment.objects.filter(pk=payment.pk).exists())
+
+    @override_settings(DEBUG=False, ALLOWED_HOSTS=["testserver"])
+    def test_custom_404_page_is_rendered(self):
+        response = self.client.get("/this-page-does-not-exist/")
+
+        self.assertEqual(response.status_code, 404)
+        self.assertContains(response, "Page not found", status_code=404)
+        self.assertContains(response, "Return to PUYO", status_code=404)
+
+    def test_custom_500_page_hides_exception_details(self):
+        client = Client(raise_request_exception=False)
+        client.force_login(self.owner_user)
+
+        with override_settings(DEBUG=False, ALLOWED_HOSTS=["testserver"]):
+            with patch(
+                "dashboard.views.BillListView.get_context_data",
+                side_effect=RuntimeError("sensitive exception detail"),
+            ):
+                response = client.get(reverse("bill_list"))
+
+        self.assertEqual(response.status_code, 500)
+        self.assertContains(response, "Something went wrong", status_code=500)
+        self.assertNotContains(
+            response, "sensitive exception detail", status_code=500
+        )

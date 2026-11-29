@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+
+{% block title %}Page not found | PUYO{% endblock %}
+
+{% block content %}
+<section class="card" role="status" aria-labelledby="error-title">
+    <p class="eyebrow">404 - Page not found</p>
+    <h1 id="error-title">We couldn't find that page</h1>
+    <p>The address may be incorrect, or the page may have moved.</p>
+    <div class="actions-row">
+        <a class="button button-secondary" href="{% url 'dashboard' %}">Return to PUYO</a>
+    </div>
+</section>
+{% endblock %}

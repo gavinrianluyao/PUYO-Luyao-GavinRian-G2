@@ -18,6 +18,8 @@ Django secret key and your Supabase PostgreSQL connection string:
 ```env
 SECRET_KEY=<generated-secret>
 DATABASE_URL=postgresql://postgres:<password>@<host>:5432/postgres
+DEBUG=True
+ALLOWED_HOSTS=localhost,127.0.0.1
 ```
 
 Generate a key with
@@ -27,6 +29,10 @@ your project values. Keep `.env` private; it is ignored by Git. The app loads
 this file and requires SSL for `DATABASE_URL` connections. If `DATABASE_URL` is
 not set, it uses the `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`,
 `POSTGRES_HOST`, and `POSTGRES_PORT` variables for a local PostgreSQL server.
+For deployment, set `DEBUG=False` and provide the exact hostnames in
+`ALLOWED_HOSTS`. With debugging disabled, Django serves the branded
+`templates/404.html` and `templates/500.html` error pages; do not enable debug
+mode in production.
 
 Then apply migrations and start the development server:
 
