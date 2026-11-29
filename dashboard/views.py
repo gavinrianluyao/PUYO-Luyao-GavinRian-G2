@@ -233,6 +233,15 @@ class BoardingHouseDeleteView(
     def get_queryset(self):
         return BoardingHouse.objects.filter(owner=self.get_owner_profile())
 
+    def form_valid(self, form):
+        if self.object.rooms.exists():
+            messages.error(
+                self.request,
+                "Cannot delete a boarding house while it has rooms.",
+            )
+            return redirect(self.success_url)
+        return super().form_valid(form)
+
 
 # ============================================================================
 # Room CRUD Views
@@ -283,6 +292,15 @@ class RoomDeleteView(OwnerRequiredMixin, SuccessMessageMixin, DeleteView):
 
     def get_queryset(self):
         return Room.objects.filter(house__owner=self.get_owner_profile())
+
+    def form_valid(self, form):
+        if self.object.tenancies.exists():
+            messages.error(
+                self.request,
+                "Cannot delete a room with tenancy records.",
+            )
+            return redirect(self.success_url)
+        return super().form_valid(form)
 
 
 # ============================================================================
@@ -341,6 +359,12 @@ class TenancyDeleteView(OwnerRequiredMixin, SuccessMessageMixin, DeleteView):
 
     def form_valid(self, form):
         tenancy = self.get_object()
+        if tenancy.bills.exists():
+            messages.error(
+                self.request,
+                "Cannot delete a tenancy with billing history. End the tenancy instead.",
+            )
+            return redirect(self.success_url)
         room = tenancy.room
         response = super().form_valid(form)
         room.update_occupancy_status(save=True)
@@ -531,11 +555,6 @@ class BillUpdateView(OwnerRequiredMixin, SuccessMessageMixin, UpdateView):
         )
 
     def dispatch(self, request, *args, **kwargs):
-        if not request.user.is_authenticated:
-            return self.handle_no_permission()
-        if not self.test_func():
-            return self.handle_no_permission()
-
         bill = self.get_object()
         # BR-028: a bill can be edited only while it is not fully paid
         if not bill.can_edit:
