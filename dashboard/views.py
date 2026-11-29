@@ -555,6 +555,11 @@ class BillUpdateView(OwnerRequiredMixin, SuccessMessageMixin, UpdateView):
         )
 
     def dispatch(self, request, *args, **kwargs):
+        if not request.user.is_authenticated:
+            return self.handle_no_permission()
+        if not self.test_func():
+            return self.handle_no_permission()
+
         bill = self.get_object()
         # BR-028: a bill can be edited only while it is not fully paid
         if not bill.can_edit:
