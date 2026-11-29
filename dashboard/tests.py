@@ -840,3 +840,29 @@ class BillingTests(TestCase):
         self.client.force_login(self.owner_user2)
         response = self.client.get(reverse("bill_detail", kwargs={"pk": bill.pk}))
         self.assertEqual(response.status_code, 404)
+
+    def test_bill_update_authorization_precedes_bill_lookup(self):
+        bill = Bill.objects.create(
+            tenancy=self.tenancy,
+            created_by=self.owner,
+            period_start=date(2026, 9, 1),
+            period_end=date(2026, 9, 30),
+            due_date=date(2026, 9, 5),
+        )
+        url = reverse("bill_edit", kwargs={"pk": bill.pk})
+
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 403)
+
+        self.client.force_login(self.student_user)
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(Owner.objects.filter(user=self.student_user).exists())
+
+        self.client.force_login(self.owner_user)
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+
+        self.client.force_login(self.owner_user2)
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 404)
