@@ -1,5 +1,5 @@
 from decimal import Decimal
-from django.db import models
+from django.db import models, transaction
 from django.core.validators import MinValueValidator
 from django.core.exceptions import ValidationError
 from django.utils import timezone
@@ -10,7 +10,7 @@ class BoardingHouse(models.Model):
     house_id = models.AutoField(primary_key=True)
     owner = models.ForeignKey(
         Owner,
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name="boarding_houses",
     )
     name = models.CharField(max_length=100)
@@ -49,7 +49,7 @@ class Room(models.Model):
     room_id = models.AutoField(primary_key=True)
     house = models.ForeignKey(
         BoardingHouse,
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name="rooms",
     )
     room_number = models.CharField(max_length=10)
@@ -132,7 +132,7 @@ class Tenancy(models.Model):
     )
     room = models.ForeignKey(
         Room,
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name="tenancies",
     )
     start_date = models.DateField(default=timezone.now)
@@ -208,13 +208,19 @@ class Tenancy(models.Model):
 
             # Room availability and capacity checks for new tenancy or room reassignment
             if hasattr(self, "room") and self.room:
-                if not self.pk or (
-                    self.pk
-                    and Tenancy.objects.filter(
-                        pk=self.pk, room=self.room
-                    ).count()
-                    == 0
-                ):
+                previous = (
+                    Tenancy.objects.filter(pk=self.pk)
+                    .values("status", "room_id")
+                    .first()
+                    if self.pk
+                    else None
+                )
+                requires_assignment = (
+                    previous is None
+                    or previous["status"] != self.Status.ACTIVE
+                    or previous["room_id"] != self.room_id
+                )
+                if requires_assignment:
                     # BR-013: A room can be assigned to a student only if its status is Available.
                     if self.room.status != Room.Status.AVAILABLE:
                         raise ValidationError(
@@ -273,12 +279,12 @@ class Bill(models.Model):
     bill_id = models.AutoField(primary_key=True)
     tenancy = models.ForeignKey(
         Tenancy,
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name="bills",
     )
     created_by = models.ForeignKey(
         Owner,
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name="issued_bills",
     )
     period_start = models.DateField()
@@ -319,6 +325,7 @@ class Bill(models.Model):
             models.UniqueConstraint(
                 fields=["tenancy", "period_start", "period_end"],
                 name="unique_tenancy_billing_period",
+                condition=~models.Q(status="VOID"),
             ),
         ]
 
@@ -419,6 +426,13 @@ class Bill(models.Model):
                 )
 
 
+def _sync_bill_state(original, current):
+    if original is not None and original is not current:
+        original.total_amount = current.total_amount
+        original.status = current.status
+        original.updated_at = current.updated_at
+
+
 class BillItem(models.Model):
     class ChargeType(models.TextChoices):
         RENT = "RENT", "Rent"
@@ -429,7 +443,7 @@ class BillItem(models.Model):
     item_id = models.AutoField(primary_key=True)
     bill = models.ForeignKey(
         Bill,
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name="items",
     )
     charge_type = models.CharField(
@@ -465,18 +479,42 @@ class BillItem(models.Model):
             raise ValidationError(
                 {"amount": "Bill item amount must be greater than 0."}
             )
+        if self.bill_id and not self.bill.can_edit:
+            raise ValidationError(
+                "Cannot modify charge items on a fully paid or void bill."
+            )
 
+    @transaction.atomic
     def save(self, *args, **kwargs):
+        original_bill = self._state.fields_cache.get("bill")
+        if self.bill_id:
+            self.bill = Bill.objects.select_for_update().get(pk=self.bill_id)
         self.full_clean()
         super().save(*args, **kwargs)
         if hasattr(self, "bill") and self.bill:
             self.bill.update_total_amount(save=True)
+            _sync_bill_state(original_bill, self.bill)
 
+    @transaction.atomic
     def delete(self, *args, **kwargs):
-        bill = self.bill
-        super().delete(*args, **kwargs)
-        if bill:
-            bill.update_total_amount(save=True)
+        if not self.pk:
+            return super().delete(*args, **kwargs)
+
+        original_bill = self._state.fields_cache.get("bill")
+        bill = Bill.objects.select_for_update().get(pk=self.bill_id)
+        if not bill.can_edit:
+            raise ValidationError(
+                "Cannot modify charge items on a fully paid or void bill."
+            )
+        if bill.items.exclude(pk=self.pk).count() == 0:
+            raise ValidationError(
+                "A bill must have at least one bill item (BR-023)."
+            )
+
+        deleted = super().delete(*args, **kwargs)
+        bill.update_total_amount(save=True)
+        _sync_bill_state(original_bill, bill)
+        return deleted
 
 
 class Payment(models.Model):
@@ -489,12 +527,12 @@ class Payment(models.Model):
     payment_id = models.AutoField(primary_key=True)
     bill = models.ForeignKey(
         Bill,
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name="payments",
     )
     recorded_by = models.ForeignKey(
         Owner,
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name="recorded_payments",
     )
     amount_paid = models.DecimalField(
@@ -549,17 +587,28 @@ class Payment(models.Model):
                     }
                 )
 
+    @transaction.atomic
     def save(self, *args, **kwargs):
+        original_bill = self._state.fields_cache.get("bill")
+        if self.bill_id:
+            self.bill = Bill.objects.select_for_update().get(pk=self.bill_id)
         self.full_clean()
         super().save(*args, **kwargs)
         if hasattr(self, "bill") and self.bill:
             self.bill.update_status(save=True)
+            _sync_bill_state(original_bill, self.bill)
 
+    @transaction.atomic
     def delete(self, *args, **kwargs):
-        bill = self.bill
-        super().delete(*args, **kwargs)
-        if bill:
-            bill.update_status(save=True)
+        if not self.pk:
+            return super().delete(*args, **kwargs)
+
+        original_bill = self._state.fields_cache.get("bill")
+        bill = Bill.objects.select_for_update().get(pk=self.bill_id)
+        deleted = super().delete(*args, **kwargs)
+        bill.update_status(save=True)
+        _sync_bill_state(original_bill, bill)
+        return deleted
 
 
 class Notification(models.Model):
@@ -575,7 +624,7 @@ class Notification(models.Model):
     )
     bill = models.ForeignKey(
         Bill,
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name="notifications",
     )
     type = models.CharField(

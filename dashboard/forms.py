@@ -123,7 +123,15 @@ class TenancyUpdateForm(forms.ModelForm):
 
     class Meta:
         model = Tenancy
-        fields = ("monthly_rent", "start_date", "end_date", "status")
+        fields = ("room", "monthly_rent", "start_date", "end_date", "status")
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.instance.pk:
+            self.fields["room"].queryset = Room.objects.filter(
+                pk=self.instance.room_id
+            )
+        self.fields["room"].disabled = True
 
     def clean(self):
         cleaned_data = super().clean()
