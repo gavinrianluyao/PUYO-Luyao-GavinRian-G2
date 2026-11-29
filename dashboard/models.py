@@ -10,7 +10,7 @@ class BoardingHouse(models.Model):
     house_id = models.AutoField(primary_key=True)
     owner = models.ForeignKey(
         Owner,
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name="boarding_houses",
     )
     name = models.CharField(max_length=100)
@@ -49,7 +49,7 @@ class Room(models.Model):
     room_id = models.AutoField(primary_key=True)
     house = models.ForeignKey(
         BoardingHouse,
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name="rooms",
     )
     room_number = models.CharField(max_length=10)
@@ -132,7 +132,7 @@ class Tenancy(models.Model):
     )
     room = models.ForeignKey(
         Room,
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name="tenancies",
     )
     start_date = models.DateField(default=timezone.now)
@@ -208,19 +208,13 @@ class Tenancy(models.Model):
 
             # Room availability and capacity checks for new tenancy or room reassignment
             if hasattr(self, "room") and self.room:
-                previous = (
-                    Tenancy.objects.filter(pk=self.pk)
-                    .values("status", "room_id")
-                    .first()
-                    if self.pk
-                    else None
-                )
-                requires_assignment = (
-                    previous is None
-                    or previous["status"] != self.Status.ACTIVE
-                    or previous["room_id"] != self.room_id
-                )
-                if requires_assignment:
+                if not self.pk or (
+                    self.pk
+                    and Tenancy.objects.filter(
+                        pk=self.pk, room=self.room
+                    ).count()
+                    == 0
+                ):
                     # BR-013: A room can be assigned to a student only if its status is Available.
                     if self.room.status != Room.Status.AVAILABLE:
                         raise ValidationError(
@@ -279,12 +273,12 @@ class Bill(models.Model):
     bill_id = models.AutoField(primary_key=True)
     tenancy = models.ForeignKey(
         Tenancy,
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name="bills",
     )
     created_by = models.ForeignKey(
         Owner,
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name="issued_bills",
     )
     period_start = models.DateField()
@@ -435,7 +429,7 @@ class BillItem(models.Model):
     item_id = models.AutoField(primary_key=True)
     bill = models.ForeignKey(
         Bill,
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name="items",
     )
     charge_type = models.CharField(
@@ -495,12 +489,12 @@ class Payment(models.Model):
     payment_id = models.AutoField(primary_key=True)
     bill = models.ForeignKey(
         Bill,
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name="payments",
     )
     recorded_by = models.ForeignKey(
         Owner,
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name="recorded_payments",
     )
     amount_paid = models.DecimalField(
@@ -581,7 +575,7 @@ class Notification(models.Model):
     )
     bill = models.ForeignKey(
         Bill,
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name="notifications",
     )
     type = models.CharField(
