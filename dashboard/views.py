@@ -1,7 +1,8 @@
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 from django.contrib.messages.views import SuccessMessageMixin
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import transaction
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse_lazy
 from django.utils import timezone
@@ -54,6 +55,19 @@ class OwnerRequiredMixin(LoginRequiredMixin, UserPassesTestMixin):
             },
         )
         return owner
+
+
+class StudentRequiredMixin(LoginRequiredMixin, UserPassesTestMixin):
+    raise_exception = True
+
+    def test_func(self):
+        return self.request.user.role == CustomUser.Role.STUDENT
+
+
+def add_form_errors_as_messages(request, form):
+    for errors in form.errors.values():
+        for error in errors:
+            messages.error(request, str(error))
 
 
 # ============================================================================
@@ -481,6 +495,7 @@ class BillCreateView(OwnerRequiredMixin, SuccessMessageMixin, CreateView):
         kwargs["owner"] = self.get_owner_profile()
         return kwargs
 
+    @transaction.atomic
     def form_valid(self, form):
         owner = self.get_owner_profile()
         tenancy = form.cleaned_data["tenancy"]
@@ -616,16 +631,18 @@ class BillItemCreateView(OwnerRequiredMixin, View):
         if form.is_valid():
             item = form.save(commit=False)
             item.bill = bill
-            item.save()  # Auto updates bill total (BR-026)
+            try:
+                item.save()  # Auto updates bill total (BR-026)
+            except ValidationError as error:
+                for message in error.messages:
+                    messages.error(request, message)
+                return redirect("bill_detail", pk=bill.pk)
             messages.success(
                 request,
                 f"Added charge: {item.get_charge_type_display()} of ₱{item.amount}.",
             )
         else:
-            messages.error(
-                request,
-                "Error adding charge item. Amount must be greater than 0.",
-            )
+            add_form_errors_as_messages(request, form)
         return redirect("bill_detail", pk=bill.pk)
 
 
@@ -651,7 +668,12 @@ class BillItemDeleteView(OwnerRequiredMixin, View):
             )
             return redirect("bill_detail", pk=bill.pk)
 
-        item.delete()  # Auto updates bill total (BR-026)
+        try:
+            item.delete()  # Auto updates bill total (BR-026)
+        except ValidationError as error:
+            for message in error.messages:
+                messages.error(request, message)
+            return redirect("bill_detail", pk=bill.pk)
         messages.success(request, "Bill item deleted successfully.")
         return redirect("bill_detail", pk=bill.pk)
 
@@ -677,14 +699,18 @@ class PaymentCreateView(OwnerRequiredMixin, View):
             payment = form.save(commit=False)
             payment.bill = bill
             payment.recorded_by = self.get_owner_profile()
-            payment.save()  # Auto updates bill status (BR-035)
+            try:
+                payment.save()  # Auto updates bill status (BR-035)
+            except ValidationError as error:
+                for message in error.messages:
+                    messages.error(request, message)
+                return redirect("bill_detail", pk=bill.pk)
             messages.success(
                 request,
                 f"Payment of ₱{payment.amount_paid} recorded via {payment.get_method_display()} (BR-030).",
             )
         else:
-            for error in form.errors.values():
-                messages.error(request, error)
+            add_form_errors_as_messages(request, form)
         return redirect("bill_detail", pk=bill.pk)
 
 
@@ -706,7 +732,7 @@ class PaymentDeleteView(OwnerRequiredMixin, View):
 # ============================================================================
 
 
-class StudentBillListView(LoginRequiredMixin, TemplateView):
+class StudentBillListView(StudentRequiredMixin, TemplateView):
     template_name = "dashboard/student_bill_list.html"
 
     def get_context_data(self, **kwargs):
@@ -755,7 +781,7 @@ class StudentBillListView(LoginRequiredMixin, TemplateView):
         return context
 
 
-class StudentBillDetailView(LoginRequiredMixin, DetailView):
+class StudentBillDetailView(StudentRequiredMixin, DetailView):
     model = Bill
     template_name = "dashboard/student_bill_detail.html"
     context_object_name = "bill"
@@ -777,7 +803,7 @@ class StudentBillDetailView(LoginRequiredMixin, DetailView):
         )
 
 
-class NotificationListView(LoginRequiredMixin, TemplateView):
+class NotificationListView(StudentRequiredMixin, TemplateView):
     template_name = "dashboard/notification_list.html"
 
     def get_context_data(self, **kwargs):
@@ -796,7 +822,7 @@ class NotificationListView(LoginRequiredMixin, TemplateView):
         return context
 
 
-class NotificationMarkReadView(LoginRequiredMixin, View):
+class NotificationMarkReadView(StudentRequiredMixin, View):
     def post(self, request, pk):
         student = getattr(request.user, "student_profile", None)
         notification = get_object_or_404(
