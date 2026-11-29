@@ -2,7 +2,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from unittest.mock import patch
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from django.db.models.deletion import ProtectedError
 from django.test import TestCase
 from django.urls import reverse
@@ -578,6 +578,22 @@ class BillingTests(TestCase):
             monthly_rent=Decimal("3000.00"),
         )
 
+    def create_bill_with_item(self, period_start=None):
+        period_start = period_start or date.today() + timedelta(days=30)
+        bill = Bill.objects.create(
+            tenancy=self.tenancy,
+            created_by=self.owner,
+            period_start=period_start,
+            period_end=period_start + timedelta(days=30),
+            due_date=period_start + timedelta(days=4),
+        )
+        item = BillItem.objects.create(
+            bill=bill,
+            charge_type=BillItem.ChargeType.RENT,
+            amount=Decimal("3000.00"),
+        )
+        return bill, item
+
     def test_bill_creation_and_item_summation(self):
         """BR-022, BR-025, BR-026: Bill belongs to tenancy, total equals sum of items."""
         period_start = date.today() + timedelta(days=30)
@@ -1008,3 +1024,247 @@ class BillingTests(TestCase):
         self.client.force_login(self.owner_user2)
         response = self.client.get(url)
         self.assertEqual(response.status_code, 404)
+
+    def test_bill_create_rejects_invalid_period_and_zero_initial_charge(self):
+        self.client.force_login(self.owner_user)
+        today = date.today()
+        start = today + timedelta(days=30)
+
+        invalid_period_response = self.client.post(
+            reverse("bill_add"),
+            {
+                "tenancy": self.tenancy.pk,
+                "period_start": start.isoformat(),
+                "period_end": (start - timedelta(days=1)).isoformat(),
+                "due_date": (start + timedelta(days=4)).isoformat(),
+                "charge_type": BillItem.ChargeType.RENT,
+                "charge_description": "Invalid period",
+                "charge_amount": "3000.00",
+            },
+        )
+        self.assertIn("period_end", invalid_period_response.context["form"].errors)
+
+        invalid_charge_response = self.client.post(
+            reverse("bill_add"),
+            {
+                "tenancy": self.tenancy.pk,
+                "period_start": start.isoformat(),
+                "period_end": (start + timedelta(days=30)).isoformat(),
+                "due_date": (start + timedelta(days=4)).isoformat(),
+                "charge_type": BillItem.ChargeType.RENT,
+                "charge_description": "Invalid charge",
+                "charge_amount": "0.00",
+            },
+        )
+        self.assertIn(
+            "charge_amount", invalid_charge_response.context["form"].errors
+        )
+        self.assertFalse(Bill.objects.filter(tenancy=self.tenancy).exists())
+
+    def test_bill_create_rejects_another_owners_tenancy_id(self):
+        other_house = BoardingHouse.objects.create(
+            owner=self.owner2,
+            name="Other Owner House",
+            address="200 Other Road",
+        )
+        other_room = Room.objects.create(
+            house=other_house,
+            room_number="201",
+            capacity=1,
+            monthly_rate=Decimal("2500.00"),
+        )
+        other_student_user = CustomUser.objects.create_user(
+            username="otherbillstudent",
+            email="otherbillstudent@example.com",
+            password="StudentPass123!",
+            role=CustomUser.Role.STUDENT,
+        )
+        other_student = Student.objects.get(user=other_student_user)
+        other_tenancy = Tenancy.objects.create(
+            student=other_student,
+            room=other_room,
+            start_date=date.today(),
+            monthly_rent=Decimal("2500.00"),
+        )
+
+        self.client.force_login(self.owner_user)
+        start = date.today() + timedelta(days=30)
+        response = self.client.post(
+            reverse("bill_add"),
+            {
+                "tenancy": other_tenancy.pk,
+                "period_start": start.isoformat(),
+                "period_end": (start + timedelta(days=30)).isoformat(),
+                "due_date": (start + timedelta(days=4)).isoformat(),
+                "charge_type": BillItem.ChargeType.RENT,
+                "charge_description": "Forged tenancy",
+                "charge_amount": "2500.00",
+            },
+        )
+
+        self.assertIn("tenancy", response.context["form"].errors)
+        self.assertFalse(Bill.objects.filter(tenancy=other_tenancy).exists())
+
+    def test_repeated_bill_submission_creates_only_one_bill(self):
+        self.client.force_login(self.owner_user)
+        start = date.today() + timedelta(days=30)
+        payload = {
+            "tenancy": self.tenancy.pk,
+            "period_start": start.isoformat(),
+            "period_end": (start + timedelta(days=30)).isoformat(),
+            "due_date": (start + timedelta(days=4)).isoformat(),
+            "charge_type": BillItem.ChargeType.RENT,
+            "charge_description": "Repeated submission",
+            "charge_amount": "3000.00",
+        }
+
+        first_response = self.client.post(reverse("bill_add"), payload)
+        second_response = self.client.post(reverse("bill_add"), payload)
+
+        self.assertEqual(first_response.status_code, 302)
+        self.assertIn("tenancy", second_response.context["form"].errors)
+        self.assertEqual(
+            Bill.objects.filter(
+                tenancy=self.tenancy,
+                period_start=start,
+                period_end=start + timedelta(days=30),
+            ).count(),
+            1,
+        )
+
+    def test_database_rejects_duplicate_active_billing_period(self):
+        start = date.today() + timedelta(days=30)
+        Bill.objects.create(
+            tenancy=self.tenancy,
+            created_by=self.owner,
+            period_start=start,
+            period_end=start + timedelta(days=30),
+            due_date=start + timedelta(days=4),
+        )
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Bill.objects.create(
+                    tenancy=self.tenancy,
+                    created_by=self.owner,
+                    period_start=start,
+                    period_end=start + timedelta(days=30),
+                    due_date=start + timedelta(days=4),
+                )
+
+    def test_bill_item_endpoint_rejects_nonpositive_charge(self):
+        bill, _ = self.create_bill_with_item()
+        self.client.force_login(self.owner_user)
+
+        response = self.client.post(
+            reverse("bill_item_add", kwargs={"pk": bill.pk}),
+            {
+                "charge_type": BillItem.ChargeType.ELECTRIC,
+                "description": "Invalid electricity charge",
+                "amount": "0.00",
+            },
+            follow=True,
+        )
+
+        bill.refresh_from_db()
+        self.assertEqual(bill.items.count(), 1)
+        self.assertEqual(bill.total_amount, Decimal("3000.00"))
+        self.assertContains(response, "Ensure this value is greater than or equal to 0.01")
+
+    def test_payment_endpoint_rejects_overpayment(self):
+        bill, _ = self.create_bill_with_item()
+        self.client.force_login(self.owner_user)
+
+        response = self.client.post(
+            reverse("payment_add", kwargs={"pk": bill.pk}),
+            {
+                "amount_paid": "3000.01",
+                "payment_date": date.today().isoformat(),
+                "method": Payment.Method.CASH,
+                "remarks": "Overpayment attempt",
+            },
+            follow=True,
+        )
+
+        self.assertEqual(bill.payments.count(), 0)
+        self.assertContains(response, "exceeds remaining balance")
+
+    def test_void_bill_rejects_charge_and_payment_posts(self):
+        bill, _ = self.create_bill_with_item()
+        bill.void_bill()
+        self.client.force_login(self.owner_user)
+
+        item_response = self.client.post(
+            reverse("bill_item_add", kwargs={"pk": bill.pk}),
+            {
+                "charge_type": BillItem.ChargeType.ELECTRIC,
+                "description": "After-void charge",
+                "amount": "50.00",
+            },
+            follow=True,
+        )
+        payment_response = self.client.post(
+            reverse("payment_add", kwargs={"pk": bill.pk}),
+            {
+                "amount_paid": "50.00",
+                "payment_date": date.today().isoformat(),
+                "method": Payment.Method.CASH,
+                "remarks": "After-void payment",
+            },
+            follow=True,
+        )
+
+        self.assertEqual(bill.items.count(), 1)
+        self.assertEqual(bill.payments.count(), 0)
+        self.assertContains(item_response, "Cannot add charges to a fully paid or void bill.")
+        self.assertContains(payment_response, "Cannot record payments on a Void bill.")
+
+    def test_students_cannot_post_to_owner_billing_mutations(self):
+        bill, item = self.create_bill_with_item()
+        payment = Payment.objects.create(
+            bill=bill,
+            recorded_by=self.owner,
+            amount_paid=Decimal("500.00"),
+            payment_date=date.today(),
+            method=Payment.Method.CASH,
+        )
+        self.client.force_login(self.student_user)
+
+        mutation_urls = (
+            reverse("bill_item_add", kwargs={"pk": bill.pk}),
+            reverse("bill_item_delete", kwargs={"pk": item.pk}),
+            reverse("payment_add", kwargs={"pk": bill.pk}),
+            reverse("payment_delete", kwargs={"pk": payment.pk}),
+            reverse("bill_void", kwargs={"pk": bill.pk}),
+        )
+        for url in mutation_urls:
+            with self.subTest(url=url):
+                self.assertEqual(self.client.post(url).status_code, 403)
+
+        self.assertEqual(bill.items.count(), 1)
+        self.assertEqual(bill.payments.count(), 1)
+        bill.refresh_from_db()
+        self.assertNotEqual(bill.status, Bill.Status.VOID)
+
+    def test_other_owner_cannot_delete_bill_items_or_payments(self):
+        bill, item = self.create_bill_with_item()
+        payment = Payment.objects.create(
+            bill=bill,
+            recorded_by=self.owner,
+            amount_paid=Decimal("500.00"),
+            payment_date=date.today(),
+            method=Payment.Method.CASH,
+        )
+        self.client.force_login(self.owner_user2)
+
+        item_response = self.client.post(
+            reverse("bill_item_delete", kwargs={"pk": item.pk})
+        )
+        payment_response = self.client.post(
+            reverse("payment_delete", kwargs={"pk": payment.pk})
+        )
+
+        self.assertEqual(item_response.status_code, 404)
+        self.assertEqual(payment_response.status_code, 404)
+        self.assertTrue(BillItem.objects.filter(pk=item.pk).exists())
+        self.assertTrue(Payment.objects.filter(pk=payment.pk).exists())
