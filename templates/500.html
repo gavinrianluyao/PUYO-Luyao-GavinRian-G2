@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+
+{% block title %}Server error | PUYO{% endblock %}
+
+{% block content %}
+<section class="card" role="alert" aria-labelledby="error-title">
+    <p class="eyebrow">500 - Server error</p>
+    <h1 id="error-title">Something went wrong</h1>
+    <p>PUYO couldn't complete your request. Please try again later.</p>
+    <div class="actions-row">
+        <a class="button button-secondary" href="{% url 'dashboard' %}">Return to PUYO</a>
+    </div>
+</section>
+{% endblock %}
