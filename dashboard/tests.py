@@ -380,8 +380,7 @@ class RoomAssignmentTests(TestCase):
         self.assertEqual(
             [bill.pk for bill in response.context["recent_bills"]], [own_bill.pk]
         )
-        self.assertContains(response, "Sunrise Dormitory")
-        self.assertContains(response, "2 / 2")
+        self.assertContains(response, "Manage Properties")
         self.assertNotContains(response, "Other Owner&#x27;s House")
 
     def test_owner_dashboard_refreshes_statuses_only_for_owned_bills(self):
@@ -463,8 +462,8 @@ class RoomAssignmentTests(TestCase):
         new_house = BoardingHouse.objects.get(name="Moonlight Dorm")
         self.assertEqual(new_house.owner, self.owner)
 
-        # READ (on dashboard)
-        response = self.client.get(reverse("dashboard"))
+        # READ (on the property portfolio)
+        response = self.client.get(reverse("boarding_house_list"))
         self.assertContains(response, "Moonlight Dorm")
 
         # UPDATE
@@ -489,6 +488,58 @@ class RoomAssignmentTests(TestCase):
         self.assertContains(response, "Boarding house deleted successfully.")
         self.assertFalse(BoardingHouse.objects.filter(pk=new_house.pk).exists())
 
+    def test_owner_property_portfolio_is_scoped_paginated_and_summarized(self):
+        Tenancy.objects.create(
+            student=self.student1,
+            room=self.room,
+            start_date=date.today(),
+            monthly_rent=Decimal("3500.00"),
+        )
+        for index in range(10):
+            BoardingHouse.objects.create(
+                owner=self.owner,
+                name=f"Managed House {index:02}",
+                address=f"{index} Property Lane",
+            )
+        other_house = BoardingHouse.objects.create(
+            owner=self.owner2,
+            name="Private Other House",
+            address="Other Owner Address",
+        )
+
+        self.client.force_login(self.owner_user)
+        response = self.client.get(reverse("boarding_house_list"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["paginator"].count, 11)
+        self.assertEqual(len(response.context["houses"]), 10)
+        self.assertTrue(response.context["is_paginated"])
+        self.assertNotContains(response, other_house.name)
+
+        response = self.client.get(reverse("boarding_house_list"), {"page": 2})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.context["houses"]), 1)
+        house = response.context["houses"][0]
+        self.assertEqual(house.pk, self.house.pk)
+        self.assertEqual(house.room_count, 1)
+        self.assertEqual(house.available_room_count, 1)
+        self.assertEqual(house.occupied_room_count, 0)
+        self.assertEqual(house.active_tenant_count, 1)
+        self.assertContains(response, "Sunrise Dormitory")
+        self.assertContains(response, "Room 101")
+        self.assertContains(response, "1 / 2")
+        self.assertNotContains(response, other_house.name)
+
+    def test_empty_owner_property_portfolio_offers_registration(self):
+        self.client.force_login(self.owner_user2)
+        response = self.client.get(reverse("boarding_house_list"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["paginator"].count, 0)
+        self.assertContains(response, "Register your first boarding house")
+        self.assertNotContains(response, self.house.name)
+
     def test_room_crud(self):
         """Requirement 3: Room Create, Read, Update, Delete."""
         self.client.force_login(self.owner_user)
@@ -509,8 +560,8 @@ class RoomAssignmentTests(TestCase):
         new_room = Room.objects.get(house=self.house, room_number="201")
         self.assertEqual(new_room.capacity, 3)
 
-        # READ
-        response = self.client.get(reverse("dashboard"))
+        # READ (on the property portfolio)
+        response = self.client.get(reverse("boarding_house_list"))
         self.assertContains(response, "Room 201")
 
         # UPDATE
@@ -603,6 +654,7 @@ class RoomAssignmentTests(TestCase):
 
         endpoints = [
             reverse("admin_panel"),
+            reverse("boarding_house_list"),
             reverse("boarding_house_add"),
             reverse("room_add"),
             reverse("room_assign"),
