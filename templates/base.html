@@ -14,7 +14,6 @@
             <span>Welcome, {{ user.username }}!</span>
             <a href="{% url 'profile' %}">My profile</a>
             {% if user.role == 'OWNER' %}
-                <a href="{% url 'boarding_house_list' %}">Properties</a>
                 <a href="{% url 'admin_panel' %}">Tenants</a>
                 <a href="{% url 'room_assign' %}">Assign room</a>
                 <a href="{% url 'bill_list' %}">Bills &amp; Payments</a>

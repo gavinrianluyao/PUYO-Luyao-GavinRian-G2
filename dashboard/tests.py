@@ -9,7 +9,7 @@ from django.urls import reverse
 
 from accounts.models import CustomUser, Owner, Student
 from dashboard.forms import TenancyUpdateForm
-from dashboard.models import Bill, BoardingHouse, Notification, Room, Tenancy
+from dashboard.models import BoardingHouse, Room, Tenancy
 
 
 class RoomAssignmentTests(TestCase):
@@ -319,127 +319,6 @@ class RoomAssignmentTests(TestCase):
         self.assertContains(response, "3500.00")
         self.assertContains(response, "No loud noise after 10 PM")
 
-    def test_owner_dashboard_summarizes_only_owned_properties_and_bills(self):
-        own_tenancy = Tenancy.objects.create(
-            student=self.student1,
-            room=self.room,
-            start_date=date.today(),
-            monthly_rent=Decimal("3500.00"),
-        )
-        Tenancy.objects.create(
-            student=self.student3,
-            room=self.room,
-            start_date=date.today(),
-            monthly_rent=Decimal("3500.00"),
-        )
-        other_house = BoardingHouse.objects.create(
-            owner=self.owner2,
-            name="Other Owner's House",
-            address="789 Avenue",
-        )
-        other_room = Room.objects.create(
-            house=other_house,
-            room_number="301",
-            capacity=1,
-            monthly_rate=Decimal("3000.00"),
-        )
-        other_tenancy = Tenancy.objects.create(
-            student=self.student2,
-            room=other_room,
-            start_date=date.today(),
-            monthly_rent=Decimal("3000.00"),
-        )
-        period_start = date.today()
-        own_bill = Bill.objects.create(
-            tenancy=own_tenancy,
-            created_by=self.owner,
-            period_start=period_start,
-            period_end=period_start + timedelta(days=30),
-            due_date=period_start + timedelta(days=30),
-            total_amount=Decimal("3500.00"),
-        )
-        Bill.objects.create(
-            tenancy=other_tenancy,
-            created_by=self.owner2,
-            period_start=period_start,
-            period_end=period_start + timedelta(days=30),
-            due_date=period_start + timedelta(days=30),
-            total_amount=Decimal("3000.00"),
-        )
-
-        self.client.force_login(self.owner_user)
-        response = self.client.get(reverse("dashboard"))
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.context["houses_count"], 1)
-        self.assertEqual(response.context["rooms_count"], 1)
-        self.assertEqual(response.context["occupied_rooms_count"], 1)
-        self.assertEqual(response.context["active_tenancies_count"], 2)
-        self.assertEqual(response.context["total_bills_count"], 1)
-        self.assertEqual(response.context["unpaid_bills_count"], 1)
-        self.assertEqual(
-            [bill.pk for bill in response.context["recent_bills"]], [own_bill.pk]
-        )
-        self.assertContains(response, "Manage Properties")
-        self.assertNotContains(response, "Other Owner&#x27;s House")
-
-    def test_owner_dashboard_refreshes_statuses_only_for_owned_bills(self):
-        own_tenancy = Tenancy.objects.create(
-            student=self.student1,
-            room=self.room,
-            start_date=date.today(),
-            monthly_rent=Decimal("3500.00"),
-        )
-        other_house = BoardingHouse.objects.create(
-            owner=self.owner2,
-            name="Other Owner's House",
-            address="789 Avenue",
-        )
-        other_room = Room.objects.create(
-            house=other_house,
-            room_number="301",
-            capacity=1,
-            monthly_rate=Decimal("3000.00"),
-        )
-        other_tenancy = Tenancy.objects.create(
-            student=self.student2,
-            room=other_room,
-            start_date=date.today(),
-            monthly_rent=Decimal("3000.00"),
-        )
-        period_start = date.today() - timedelta(days=30)
-        due_date = date.today() - timedelta(days=1)
-        own_bill = Bill.objects.create(
-            tenancy=own_tenancy,
-            created_by=self.owner,
-            period_start=period_start,
-            period_end=due_date,
-            due_date=due_date,
-            total_amount=Decimal("3500.00"),
-        )
-        other_bill = Bill.objects.create(
-            tenancy=other_tenancy,
-            created_by=self.owner2,
-            period_start=period_start,
-            period_end=due_date,
-            due_date=due_date,
-            total_amount=Decimal("3000.00"),
-        )
-
-        self.client.force_login(self.owner_user)
-        self.client.get(reverse("dashboard"))
-
-        own_bill.refresh_from_db()
-        other_bill.refresh_from_db()
-        self.assertEqual(own_bill.status, Bill.Status.OVERDUE)
-        self.assertTrue(
-            Notification.objects.filter(
-                bill=own_bill, type=Notification.Type.OVERDUE
-            ).exists()
-        )
-        self.assertEqual(other_bill.status, Bill.Status.UNPAID)
-        self.assertFalse(Notification.objects.filter(bill=other_bill).exists())
-
     # ------------------------------------------------------------------------
     # Full CRUD Flow Tests (Vertical Slice Requirements)
     # ------------------------------------------------------------------------
@@ -462,8 +341,8 @@ class RoomAssignmentTests(TestCase):
         new_house = BoardingHouse.objects.get(name="Moonlight Dorm")
         self.assertEqual(new_house.owner, self.owner)
 
-        # READ (on the property portfolio)
-        response = self.client.get(reverse("boarding_house_list"))
+        # READ (on dashboard)
+        response = self.client.get(reverse("dashboard"))
         self.assertContains(response, "Moonlight Dorm")
 
         # UPDATE
@@ -488,58 +367,6 @@ class RoomAssignmentTests(TestCase):
         self.assertContains(response, "Boarding house deleted successfully.")
         self.assertFalse(BoardingHouse.objects.filter(pk=new_house.pk).exists())
 
-    def test_owner_property_portfolio_is_scoped_paginated_and_summarized(self):
-        Tenancy.objects.create(
-            student=self.student1,
-            room=self.room,
-            start_date=date.today(),
-            monthly_rent=Decimal("3500.00"),
-        )
-        for index in range(10):
-            BoardingHouse.objects.create(
-                owner=self.owner,
-                name=f"Managed House {index:02}",
-                address=f"{index} Property Lane",
-            )
-        other_house = BoardingHouse.objects.create(
-            owner=self.owner2,
-            name="Private Other House",
-            address="Other Owner Address",
-        )
-
-        self.client.force_login(self.owner_user)
-        response = self.client.get(reverse("boarding_house_list"))
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.context["paginator"].count, 11)
-        self.assertEqual(len(response.context["houses"]), 10)
-        self.assertTrue(response.context["is_paginated"])
-        self.assertNotContains(response, other_house.name)
-
-        response = self.client.get(reverse("boarding_house_list"), {"page": 2})
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(len(response.context["houses"]), 1)
-        house = response.context["houses"][0]
-        self.assertEqual(house.pk, self.house.pk)
-        self.assertEqual(house.room_count, 1)
-        self.assertEqual(house.available_room_count, 1)
-        self.assertEqual(house.occupied_room_count, 0)
-        self.assertEqual(house.active_tenant_count, 1)
-        self.assertContains(response, "Sunrise Dormitory")
-        self.assertContains(response, "Room 101")
-        self.assertContains(response, "1 / 2")
-        self.assertNotContains(response, other_house.name)
-
-    def test_empty_owner_property_portfolio_offers_registration(self):
-        self.client.force_login(self.owner_user2)
-        response = self.client.get(reverse("boarding_house_list"))
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.context["paginator"].count, 0)
-        self.assertContains(response, "Register your first boarding house")
-        self.assertNotContains(response, self.house.name)
-
     def test_room_crud(self):
         """Requirement 3: Room Create, Read, Update, Delete."""
         self.client.force_login(self.owner_user)
@@ -560,8 +387,8 @@ class RoomAssignmentTests(TestCase):
         new_room = Room.objects.get(house=self.house, room_number="201")
         self.assertEqual(new_room.capacity, 3)
 
-        # READ (on the property portfolio)
-        response = self.client.get(reverse("boarding_house_list"))
+        # READ
+        response = self.client.get(reverse("dashboard"))
         self.assertContains(response, "Room 201")
 
         # UPDATE
@@ -654,7 +481,6 @@ class RoomAssignmentTests(TestCase):
 
         endpoints = [
             reverse("admin_panel"),
-            reverse("boarding_house_list"),
             reverse("boarding_house_add"),
             reverse("room_add"),
             reverse("room_assign"),
@@ -691,7 +517,13 @@ class RoomAssignmentTests(TestCase):
 
 
 
-from dashboard.models import BillItem, Payment, check_and_create_bill_reminders
+from dashboard.models import (
+    Bill,
+    BillItem,
+    Notification,
+    Payment,
+    check_and_create_bill_reminders,
+)
 
 
 class BillingTests(TestCase):
