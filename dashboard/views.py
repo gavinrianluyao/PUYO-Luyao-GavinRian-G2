@@ -3,6 +3,7 @@ from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 from django.contrib.messages.views import SuccessMessageMixin
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
+from django.db.models import Count, Prefetch, Q
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse_lazy
 from django.utils import timezone
@@ -11,6 +12,7 @@ from django.views.generic import (
     CreateView,
     DeleteView,
     DetailView,
+    ListView,
     TemplateView,
     UpdateView,
 )
@@ -91,12 +93,7 @@ class DashboardView(LoginRequiredMixin, TemplateView):
                     "contact_no": (user.contact_number or "")[:20],
                 },
             )
-            houses = BoardingHouse.objects.filter(owner=owner).prefetch_related(
-                "rooms"
-            )
-            rooms = Room.objects.filter(house__owner=owner).select_related(
-                "house"
-            )
+            rooms = Room.objects.filter(house__owner=owner).select_related("house")
             active_tenancies = (
                 Tenancy.objects.filter(
                     room__house__owner=owner, status=Tenancy.Status.ACTIVE
@@ -106,32 +103,61 @@ class DashboardView(LoginRequiredMixin, TemplateView):
             )
             bills = Bill.objects.filter(
                 tenancy__room__house__owner=owner
-            ).select_related("tenancy", "tenancy__student")
+            ).select_related(
+                "tenancy",
+                "tenancy__student",
+                "tenancy__room",
+                "tenancy__room__house",
+            ).prefetch_related("payments")
 
             # Update statuses
             for b in bills:
                 b.update_status(save=True)
                 check_and_create_bill_reminders(b)
 
-            context["houses"] = houses
             context["rooms"] = rooms
-            context["houses_count"] = houses.count()
-            context["rooms_count"] = rooms.count()
-            context["available_rooms_count"] = rooms.filter(
-                status=Room.Status.AVAILABLE
+            context["houses_count"] = BoardingHouse.objects.filter(
+                owner=owner
             ).count()
-            context["occupied_rooms_count"] = rooms.filter(
-                status=Room.Status.OCCUPIED
-            ).count()
-            context["maintenance_rooms_count"] = rooms.filter(
-                status=Room.Status.MAINTENANCE
-            ).count()
+            room_counts = rooms.aggregate(
+                total=Count("room_id", distinct=True),
+                available=Count(
+                    "room_id",
+                    filter=Q(status=Room.Status.AVAILABLE),
+                    distinct=True,
+                ),
+                occupied=Count(
+                    "room_id",
+                    filter=Q(status=Room.Status.OCCUPIED),
+                    distinct=True,
+                ),
+                maintenance=Count(
+                    "room_id",
+                    filter=Q(status=Room.Status.MAINTENANCE),
+                    distinct=True,
+                ),
+            )
+            context["rooms_count"] = room_counts["total"]
+            context["available_rooms_count"] = room_counts["available"]
+            context["occupied_rooms_count"] = room_counts["occupied"]
+            context["maintenance_rooms_count"] = room_counts["maintenance"]
             context["active_tenancies"] = active_tenancies
             context["active_tenancies_count"] = active_tenancies.count()
-            context["total_bills_count"] = bills.count()
-            context["unpaid_bills_count"] = bills.filter(
-                status__in=[Bill.Status.UNPAID, Bill.Status.PARTIAL, Bill.Status.OVERDUE]
-            ).count()
+            bill_counts = bills.aggregate(
+                total=Count("bill_id"),
+                unpaid=Count(
+                    "bill_id",
+                    filter=Q(
+                        status__in=[
+                            Bill.Status.UNPAID,
+                            Bill.Status.PARTIAL,
+                            Bill.Status.OVERDUE,
+                        ]
+                    ),
+                ),
+            )
+            context["total_bills_count"] = bill_counts["total"]
+            context["unpaid_bills_count"] = bill_counts["unpaid"]
             context["recent_bills"] = bills.order_by("-due_date")[:5]
         else:
             student, _ = Student.objects.get_or_create(
@@ -208,6 +234,48 @@ class AdminPanelView(OwnerRequiredMixin, TemplateView):
 # Boarding House CRUD Views
 # ============================================================================
 
+class BoardingHouseListView(OwnerRequiredMixin, ListView):
+    model = BoardingHouse
+    template_name = "dashboard/boarding_house_list.html"
+    context_object_name = "houses"
+    paginate_by = 10
+
+    def get_queryset(self):
+        owner = self.get_owner_profile()
+        rooms = (
+            Room.objects.filter(house__owner=owner)
+            .annotate(
+                active_tenant_count=Count(
+                    "tenancies",
+                    filter=Q(tenancies__status=Tenancy.Status.ACTIVE),
+                )
+            )
+            .order_by("room_number", "room_id")
+        )
+        return (
+            BoardingHouse.objects.filter(owner=owner)
+            .prefetch_related(Prefetch("rooms", queryset=rooms))
+            .annotate(
+                room_count=Count("rooms", distinct=True),
+                available_room_count=Count(
+                    "rooms",
+                    filter=Q(rooms__status=Room.Status.AVAILABLE),
+                    distinct=True,
+                ),
+                occupied_room_count=Count(
+                    "rooms",
+                    filter=Q(rooms__status=Room.Status.OCCUPIED),
+                    distinct=True,
+                ),
+                active_tenant_count=Count(
+                    "rooms__tenancies",
+                    filter=Q(rooms__tenancies__status=Tenancy.Status.ACTIVE),
+                    distinct=True,
+                ),
+            )
+            .order_by("name", "house_id")
+        )
+
 
 class BoardingHouseCreateView(
     OwnerRequiredMixin, SuccessMessageMixin, CreateView
@@ -215,7 +283,7 @@ class BoardingHouseCreateView(
     model = BoardingHouse
     form_class = BoardingHouseForm
     template_name = "dashboard/boarding_house_form.html"
-    success_url = reverse_lazy("dashboard")
+    success_url = reverse_lazy("boarding_house_list")
     success_message = "Boarding house added successfully."
 
     def form_valid(self, form):
@@ -229,7 +297,7 @@ class BoardingHouseUpdateView(
     model = BoardingHouse
     form_class = BoardingHouseForm
     template_name = "dashboard/boarding_house_form.html"
-    success_url = reverse_lazy("dashboard")
+    success_url = reverse_lazy("boarding_house_list")
     success_message = "Boarding house updated successfully."
 
     def get_queryset(self):
@@ -241,7 +309,7 @@ class BoardingHouseDeleteView(
 ):
     model = BoardingHouse
     template_name = "dashboard/confirm_delete.html"
-    success_url = reverse_lazy("dashboard")
+    success_url = reverse_lazy("boarding_house_list")
     success_message = "Boarding house deleted successfully."
 
     def get_queryset(self):
