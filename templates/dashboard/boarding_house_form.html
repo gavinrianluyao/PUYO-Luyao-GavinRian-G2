@@ -13,7 +13,7 @@
         {{ form.as_p }}
         <div class="form-actions">
             <button type="submit">{% if form.instance.pk %}Save Changes{% else %}Save Boarding House{% endif %}</button>
-            <a class="button button-secondary" href="{% url 'dashboard' %}">Cancel</a>
+            <a class="button button-secondary" href="{% url 'boarding_house_list' %}">Cancel</a>
         </div>
     </form>
 </section>
