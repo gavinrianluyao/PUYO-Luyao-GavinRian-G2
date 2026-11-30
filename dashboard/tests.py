@@ -387,8 +387,8 @@ class RoomAssignmentTests(TestCase):
         new_room = Room.objects.get(house=self.house, room_number="201")
         self.assertEqual(new_room.capacity, 3)
 
-        # READ
-        response = self.client.get(reverse("dashboard"))
+        # READ (on the room management page)
+        response = self.client.get(reverse("room_list"))
         self.assertContains(response, "Room 201")
 
         # UPDATE
@@ -415,6 +415,122 @@ class RoomAssignmentTests(TestCase):
         )
         self.assertContains(response, "Room deleted successfully.")
         self.assertFalse(Room.objects.filter(pk=new_room.pk).exists())
+
+    def test_room_management_lists_owned_rooms_and_validates_filters(self):
+        second_house = BoardingHouse.objects.create(
+            owner=self.owner,
+            name="Cedar House",
+            address="200 Cedar Road",
+        )
+        maintenance_room = Room.objects.create(
+            house=second_house,
+            room_number="202",
+            capacity=2,
+            monthly_rate=Decimal("3200.00"),
+            status=Room.Status.MAINTENANCE,
+        )
+        other_house = BoardingHouse.objects.create(
+            owner=self.owner2,
+            name="Private Other House",
+            address="Other Owner Address",
+        )
+        other_room = Room.objects.create(
+            house=other_house,
+            room_number="301",
+            capacity=1,
+            monthly_rate=Decimal("3000.00"),
+        )
+        self.client.force_login(self.owner_user)
+
+        response = self.client.get(reverse("room_list"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["paginator"].count, 2)
+        self.assertContains(response, "Room 101")
+        self.assertContains(response, "Room 202")
+        self.assertNotContains(response, other_room.room_number)
+
+        response = self.client.get(
+            reverse("room_list"),
+            {"house": second_house.pk, "status": Room.Status.MAINTENANCE},
+        )
+
+        self.assertEqual(response.context["paginator"].count, 1)
+        self.assertContains(response, maintenance_room.room_number)
+        self.assertNotContains(response, "Room 101")
+
+        response = self.client.get(
+            reverse("room_list"), {"house": other_house.pk}
+        )
+
+        self.assertEqual(response.context["paginator"].count, 0)
+        self.assertContains(response, "Select a valid choice")
+        self.assertNotContains(response, other_room.room_number)
+
+    def test_room_updates_enforce_capacity_and_occupancy_status(self):
+        Tenancy.objects.create(
+            student=self.student1,
+            room=self.room,
+            start_date=date.today(),
+            monthly_rent=Decimal("3500.00"),
+        )
+        Tenancy.objects.create(
+            student=self.student2,
+            room=self.room,
+            start_date=date.today(),
+            monthly_rent=Decimal("3500.00"),
+        )
+        self.client.force_login(self.owner_user)
+
+        response = self.client.post(
+            reverse("room_edit", kwargs={"pk": self.room.pk}),
+            {
+                "house": self.house.pk,
+                "room_number": self.room.room_number,
+                "capacity": 2,
+                "monthly_rate": "3500.00",
+                "status": Room.Status.AVAILABLE,
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.room.refresh_from_db()
+        self.assertEqual(self.room.status, Room.Status.OCCUPIED)
+
+        response = self.client.post(
+            reverse("room_edit", kwargs={"pk": self.room.pk}),
+            {
+                "house": self.house.pk,
+                "room_number": self.room.room_number,
+                "capacity": 1,
+                "monthly_rate": "3500.00",
+                "status": Room.Status.AVAILABLE,
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(
+            response,
+            "Capacity cannot be lower than the number of active tenants.",
+        )
+        self.room.refresh_from_db()
+        self.assertEqual(self.room.capacity, 2)
+        self.assertEqual(self.room.status, Room.Status.OCCUPIED)
+
+        response = self.client.post(
+            reverse("room_edit", kwargs={"pk": self.room.pk}),
+            {
+                "house": self.house.pk,
+                "room_number": self.room.room_number,
+                "capacity": 2,
+                "monthly_rate": "3500.00",
+                "status": Room.Status.MAINTENANCE,
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.room.refresh_from_db()
+        self.assertEqual(self.room.status, Room.Status.MAINTENANCE)
 
     def test_tenancy_crud_and_end(self):
         """Requirement 3: Tenancy Create, Read, Update, End, Delete."""
@@ -481,6 +597,7 @@ class RoomAssignmentTests(TestCase):
 
         endpoints = [
             reverse("admin_panel"),
+            reverse("room_list"),
             reverse("boarding_house_add"),
             reverse("room_add"),
             reverse("room_assign"),
