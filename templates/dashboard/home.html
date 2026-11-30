@@ -118,7 +118,7 @@
                                             <tr>
                                                 <td><strong>Room {{ room.room_number }}</strong></td>
                                                 <td>{{ room.capacity }}</td>
-                                                <td>{{ room.active_tenants_count }} / {{ room.capacity }}</td>
+                                                <td>{{ room.active_tenant_count }} / {{ room.capacity }}</td>
                                                 <td>₱{{ room.monthly_rate }}</td>
                                                 <td>
                                                     <span class="badge badge-{{ room.status|lower }}">{{ room.get_status_display }}</span>

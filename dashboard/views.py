@@ -3,6 +3,7 @@ from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 from django.contrib.messages.views import SuccessMessageMixin
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
+from django.db.models import Count, Prefetch, Q
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse_lazy
 from django.utils import timezone
@@ -91,11 +92,18 @@ class DashboardView(LoginRequiredMixin, TemplateView):
                     "contact_no": (user.contact_number or "")[:20],
                 },
             )
-            houses = BoardingHouse.objects.filter(owner=owner).prefetch_related(
-                "rooms"
+            rooms = (
+                Room.objects.filter(house__owner=owner)
+                .annotate(
+                    active_tenant_count=Count(
+                        "tenancies",
+                        filter=Q(tenancies__status=Tenancy.Status.ACTIVE),
+                    )
+                )
+                .select_related("house")
             )
-            rooms = Room.objects.filter(house__owner=owner).select_related(
-                "house"
+            houses = BoardingHouse.objects.filter(owner=owner).prefetch_related(
+                Prefetch("rooms", queryset=rooms)
             )
             active_tenancies = (
                 Tenancy.objects.filter(
@@ -106,7 +114,12 @@ class DashboardView(LoginRequiredMixin, TemplateView):
             )
             bills = Bill.objects.filter(
                 tenancy__room__house__owner=owner
-            ).select_related("tenancy", "tenancy__student")
+            ).select_related(
+                "tenancy",
+                "tenancy__student",
+                "tenancy__room",
+                "tenancy__room__house",
+            ).prefetch_related("payments")
 
             # Update statuses
             for b in bills:
@@ -116,22 +129,45 @@ class DashboardView(LoginRequiredMixin, TemplateView):
             context["houses"] = houses
             context["rooms"] = rooms
             context["houses_count"] = houses.count()
-            context["rooms_count"] = rooms.count()
-            context["available_rooms_count"] = rooms.filter(
-                status=Room.Status.AVAILABLE
-            ).count()
-            context["occupied_rooms_count"] = rooms.filter(
-                status=Room.Status.OCCUPIED
-            ).count()
-            context["maintenance_rooms_count"] = rooms.filter(
-                status=Room.Status.MAINTENANCE
-            ).count()
+            room_counts = rooms.aggregate(
+                total=Count("room_id", distinct=True),
+                available=Count(
+                    "room_id",
+                    filter=Q(status=Room.Status.AVAILABLE),
+                    distinct=True,
+                ),
+                occupied=Count(
+                    "room_id",
+                    filter=Q(status=Room.Status.OCCUPIED),
+                    distinct=True,
+                ),
+                maintenance=Count(
+                    "room_id",
+                    filter=Q(status=Room.Status.MAINTENANCE),
+                    distinct=True,
+                ),
+            )
+            context["rooms_count"] = room_counts["total"]
+            context["available_rooms_count"] = room_counts["available"]
+            context["occupied_rooms_count"] = room_counts["occupied"]
+            context["maintenance_rooms_count"] = room_counts["maintenance"]
             context["active_tenancies"] = active_tenancies
             context["active_tenancies_count"] = active_tenancies.count()
-            context["total_bills_count"] = bills.count()
-            context["unpaid_bills_count"] = bills.filter(
-                status__in=[Bill.Status.UNPAID, Bill.Status.PARTIAL, Bill.Status.OVERDUE]
-            ).count()
+            bill_counts = bills.aggregate(
+                total=Count("bill_id"),
+                unpaid=Count(
+                    "bill_id",
+                    filter=Q(
+                        status__in=[
+                            Bill.Status.UNPAID,
+                            Bill.Status.PARTIAL,
+                            Bill.Status.OVERDUE,
+                        ]
+                    ),
+                ),
+            )
+            context["total_bills_count"] = bill_counts["total"]
+            context["unpaid_bills_count"] = bill_counts["unpaid"]
             context["recent_bills"] = bills.order_by("-due_date")[:5]
         else:
             student, _ = Student.objects.get_or_create(
