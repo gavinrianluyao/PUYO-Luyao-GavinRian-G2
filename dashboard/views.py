@@ -3,6 +3,7 @@ from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 from django.contrib.messages.views import SuccessMessageMixin
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
+from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse_lazy
 from django.utils import timezone
@@ -11,6 +12,7 @@ from django.views.generic import (
     CreateView,
     DeleteView,
     DetailView,
+    ListView,
     TemplateView,
     UpdateView,
 )
@@ -23,6 +25,7 @@ from .forms import (
     BoardingHouseForm,
     EndTenancyForm,
     PaymentForm,
+    RoomManagementFilterForm,
     RoomForm,
     TenancyAssignmentForm,
     TenancyUpdateForm,
@@ -261,12 +264,62 @@ class BoardingHouseDeleteView(
 # Room CRUD Views
 # ============================================================================
 
+class RoomListView(OwnerRequiredMixin, ListView):
+    model = Room
+    template_name = "dashboard/room_list.html"
+    context_object_name = "rooms"
+    paginate_by = 20
+
+    def get_owner(self):
+        if not hasattr(self, "_room_owner"):
+            self._room_owner = self.get_owner_profile()
+        return self._room_owner
+
+    def get_filter_form(self):
+        if not hasattr(self, "_room_filter_form"):
+            self._room_filter_form = RoomManagementFilterForm(
+                self.request.GET, owner=self.get_owner()
+            )
+        return self._room_filter_form
+
+    def get_queryset(self):
+        queryset = (
+            Room.objects.filter(house__owner=self.get_owner())
+            .select_related("house")
+            .annotate(
+                active_tenant_count=Count(
+                    "tenancies",
+                    filter=Q(tenancies__status=Tenancy.Status.ACTIVE),
+                )
+            )
+            .order_by("house__name", "room_number", "room_id")
+        )
+        filters = self.get_filter_form()
+        if not filters.is_valid():
+            return queryset.none()
+
+        house = filters.cleaned_data.get("house")
+        status = filters.cleaned_data.get("status")
+        if house:
+            queryset = queryset.filter(house=house)
+        if status:
+            queryset = queryset.filter(status=status)
+        return queryset
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["filter_form"] = self.get_filter_form()
+        query_params = self.request.GET.copy()
+        query_params.pop("page", None)
+        context["pagination_query"] = query_params.urlencode()
+        return context
+
 
 class RoomCreateView(OwnerRequiredMixin, SuccessMessageMixin, CreateView):
     model = Room
     form_class = RoomForm
     template_name = "dashboard/room_form.html"
-    success_url = reverse_lazy("dashboard")
+    success_url = reverse_lazy("room_list")
     success_message = "Room added successfully."
 
     def get_form_kwargs(self):
@@ -286,7 +339,7 @@ class RoomUpdateView(OwnerRequiredMixin, SuccessMessageMixin, UpdateView):
     model = Room
     form_class = RoomForm
     template_name = "dashboard/room_form.html"
-    success_url = reverse_lazy("dashboard")
+    success_url = reverse_lazy("room_list")
     success_message = "Room updated successfully."
 
     def get_queryset(self):
@@ -301,7 +354,7 @@ class RoomUpdateView(OwnerRequiredMixin, SuccessMessageMixin, UpdateView):
 class RoomDeleteView(OwnerRequiredMixin, SuccessMessageMixin, DeleteView):
     model = Room
     template_name = "dashboard/confirm_delete.html"
-    success_url = reverse_lazy("dashboard")
+    success_url = reverse_lazy("room_list")
     success_message = "Room deleted successfully."
 
     def get_queryset(self):
