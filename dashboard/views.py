@@ -12,6 +12,7 @@ from django.views.generic import (
     CreateView,
     DeleteView,
     DetailView,
+    ListView,
     TemplateView,
     UpdateView,
 )
@@ -92,19 +93,7 @@ class DashboardView(LoginRequiredMixin, TemplateView):
                     "contact_no": (user.contact_number or "")[:20],
                 },
             )
-            rooms = (
-                Room.objects.filter(house__owner=owner)
-                .annotate(
-                    active_tenant_count=Count(
-                        "tenancies",
-                        filter=Q(tenancies__status=Tenancy.Status.ACTIVE),
-                    )
-                )
-                .select_related("house")
-            )
-            houses = BoardingHouse.objects.filter(owner=owner).prefetch_related(
-                Prefetch("rooms", queryset=rooms)
-            )
+            rooms = Room.objects.filter(house__owner=owner).select_related("house")
             active_tenancies = (
                 Tenancy.objects.filter(
                     room__house__owner=owner, status=Tenancy.Status.ACTIVE
@@ -126,9 +115,10 @@ class DashboardView(LoginRequiredMixin, TemplateView):
                 b.update_status(save=True)
                 check_and_create_bill_reminders(b)
 
-            context["houses"] = houses
             context["rooms"] = rooms
-            context["houses_count"] = houses.count()
+            context["houses_count"] = BoardingHouse.objects.filter(
+                owner=owner
+            ).count()
             room_counts = rooms.aggregate(
                 total=Count("room_id", distinct=True),
                 available=Count(
@@ -244,6 +234,48 @@ class AdminPanelView(OwnerRequiredMixin, TemplateView):
 # Boarding House CRUD Views
 # ============================================================================
 
+class BoardingHouseListView(OwnerRequiredMixin, ListView):
+    model = BoardingHouse
+    template_name = "dashboard/boarding_house_list.html"
+    context_object_name = "houses"
+    paginate_by = 10
+
+    def get_queryset(self):
+        owner = self.get_owner_profile()
+        rooms = (
+            Room.objects.filter(house__owner=owner)
+            .annotate(
+                active_tenant_count=Count(
+                    "tenancies",
+                    filter=Q(tenancies__status=Tenancy.Status.ACTIVE),
+                )
+            )
+            .order_by("room_number", "room_id")
+        )
+        return (
+            BoardingHouse.objects.filter(owner=owner)
+            .prefetch_related(Prefetch("rooms", queryset=rooms))
+            .annotate(
+                room_count=Count("rooms", distinct=True),
+                available_room_count=Count(
+                    "rooms",
+                    filter=Q(rooms__status=Room.Status.AVAILABLE),
+                    distinct=True,
+                ),
+                occupied_room_count=Count(
+                    "rooms",
+                    filter=Q(rooms__status=Room.Status.OCCUPIED),
+                    distinct=True,
+                ),
+                active_tenant_count=Count(
+                    "rooms__tenancies",
+                    filter=Q(rooms__tenancies__status=Tenancy.Status.ACTIVE),
+                    distinct=True,
+                ),
+            )
+            .order_by("name", "house_id")
+        )
+
 
 class BoardingHouseCreateView(
     OwnerRequiredMixin, SuccessMessageMixin, CreateView
@@ -251,7 +283,7 @@ class BoardingHouseCreateView(
     model = BoardingHouse
     form_class = BoardingHouseForm
     template_name = "dashboard/boarding_house_form.html"
-    success_url = reverse_lazy("dashboard")
+    success_url = reverse_lazy("boarding_house_list")
     success_message = "Boarding house added successfully."
 
     def form_valid(self, form):
@@ -265,7 +297,7 @@ class BoardingHouseUpdateView(
     model = BoardingHouse
     form_class = BoardingHouseForm
     template_name = "dashboard/boarding_house_form.html"
-    success_url = reverse_lazy("dashboard")
+    success_url = reverse_lazy("boarding_house_list")
     success_message = "Boarding house updated successfully."
 
     def get_queryset(self):
@@ -277,7 +309,7 @@ class BoardingHouseDeleteView(
 ):
     model = BoardingHouse
     template_name = "dashboard/confirm_delete.html"
-    success_url = reverse_lazy("dashboard")
+    success_url = reverse_lazy("boarding_house_list")
     success_message = "Boarding house deleted successfully."
 
     def get_queryset(self):
