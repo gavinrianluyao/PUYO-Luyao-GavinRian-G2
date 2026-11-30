@@ -20,6 +20,7 @@ from .views import (
     RoomAssignmentView,
     RoomCreateView,
     RoomDeleteView,
+    RoomListView,
     RoomUpdateView,
     StudentBillDetailView,
     StudentBillListView,
@@ -47,6 +48,7 @@ urlpatterns = [
         name="boarding_house_delete",
     ),
     # Room CRUD
+    path("rooms/", RoomListView.as_view(), name="room_list"),
     path("rooms/add/", RoomCreateView.as_view(), name="room_add"),
     path("rooms/<int:pk>/edit/", RoomUpdateView.as_view(), name="room_edit"),
     path(

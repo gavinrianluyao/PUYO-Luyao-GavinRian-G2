@@ -15,6 +15,7 @@
             <a href="{% url 'profile' %}">My profile</a>
             {% if user.role == 'OWNER' %}
                 <a href="{% url 'admin_panel' %}">Tenants</a>
+                <a href="{% url 'room_list' %}">Rooms</a>
                 <a href="{% url 'room_assign' %}">Assign room</a>
                 <a href="{% url 'bill_list' %}">Bills &amp; Payments</a>
             {% else %}

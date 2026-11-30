@@ -26,10 +26,58 @@ class RoomForm(forms.ModelForm):
 
     def __init__(self, owner=None, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.fields["status"].help_text = (
+            "Room availability is calculated from active tenants. Select "
+            "Under Maintenance to prevent new assignments."
+        )
         if owner is not None:
             self.fields["house"].queryset = BoardingHouse.objects.filter(
                 owner=owner
             )
+
+    def clean(self):
+        cleaned_data = super().clean()
+        capacity = cleaned_data.get("capacity")
+        status = cleaned_data.get("status")
+
+        if capacity is None or status is None:
+            return cleaned_data
+
+        active_tenants = (
+            self.instance.active_tenants_count if self.instance.pk else 0
+        )
+        if capacity < active_tenants:
+            self.add_error(
+                "capacity",
+                "Capacity cannot be lower than the number of active tenants.",
+            )
+        elif status != Room.Status.MAINTENANCE:
+            cleaned_data["status"] = (
+                Room.Status.OCCUPIED
+                if active_tenants >= capacity
+                else Room.Status.AVAILABLE
+            )
+
+        return cleaned_data
+
+
+class RoomManagementFilterForm(forms.Form):
+    house = forms.ModelChoiceField(
+        queryset=BoardingHouse.objects.none(),
+        required=False,
+        empty_label="All boarding houses",
+    )
+    status = forms.ChoiceField(
+        choices=[("", "All statuses"), *Room.Status.choices],
+        required=False,
+    )
+
+    def __init__(self, *args, owner=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        if owner is not None:
+            self.fields["house"].queryset = BoardingHouse.objects.filter(
+                owner=owner
+            ).order_by("name", "house_id")
 
 
 class TenancyAssignmentForm(forms.ModelForm):

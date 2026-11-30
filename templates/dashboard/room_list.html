@@ -1,0 +1,83 @@
+{% extends 'base.html' %}
+
+{% block title %}Room Management | PUYO{% endblock %}
+
+{% block content %}
+<section class="card">
+    <p class="eyebrow">Owner dashboard</p>
+    <h1>Room Management</h1>
+    <p>Review room capacity, occupancy, rates, and status across your boarding houses.</p>
+
+    <div class="actions-row">
+        <a class="button" href="{% url 'room_add' %}">+ Add Room</a>
+        <a class="button button-secondary" href="{% url 'dashboard' %}">Dashboard Overview</a>
+    </div>
+
+    <div class="subcard">
+        <form method="get">
+            {{ filter_form.as_p }}
+            <div class="form-actions">
+                <button type="submit">Filter Rooms</button>
+                <a class="button button-secondary" href="{% url 'room_list' %}">Clear Filters</a>
+            </div>
+        </form>
+    </div>
+
+    {% if rooms %}
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th scope="col">Boarding House</th>
+                        <th scope="col">Room</th>
+                        <th scope="col">Occupancy</th>
+                        <th scope="col">Monthly Rate</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for room in rooms %}
+                        <tr>
+                            <td>{{ room.house.name }}</td>
+                            <td><strong>Room {{ room.room_number }}</strong></td>
+                            <td>{{ room.active_tenant_count }} / {{ room.capacity }}</td>
+                            <td>₱{{ room.monthly_rate }}</td>
+                            <td>
+                                <span class="badge badge-{{ room.status|lower }}">{{ room.get_status_display }}</span>
+                            </td>
+                            <td>
+                                <div style="display: flex; gap: 0.35rem; align-items: center; flex-wrap: wrap;">
+                                    <a class="button button-secondary" style="padding: 0.25rem 0.5rem; font-size: 0.75rem;" href="{% url 'room_edit' room.pk %}">Edit</a>
+                                    <a class="button button-danger" style="padding: 0.25rem 0.5rem; font-size: 0.75rem;" href="{% url 'room_delete' room.pk %}">Delete</a>
+                                </div>
+                            </td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        {% if is_paginated %}
+            <nav aria-label="Room pages" style="display: flex; gap: 1rem; align-items: center; justify-content: center; margin-top: 1rem;">
+                {% if page_obj.has_previous %}
+                    <a href="?{% if pagination_query %}{{ pagination_query }}&amp;{% endif %}page={{ page_obj.previous_page_number }}">Previous</a>
+                {% endif %}
+                <span>Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+                {% if page_obj.has_next %}
+                    <a href="?{% if pagination_query %}{{ pagination_query }}&amp;{% endif %}page={{ page_obj.next_page_number }}">Next</a>
+                {% endif %}
+            </nav>
+        {% endif %}
+    {% else %}
+        <div class="subcard">
+            {% if filter_form.errors %}
+                <p>No rooms match the supplied filters. Check the property and status selections above.</p>
+            {% else %}
+                <p>No rooms found across your boarding houses yet.</p>
+            {% endif %}
+            <a class="button" href="{% url 'room_add' %}">Add a Room</a>
+        </div>
+    {% endif %}
+</section>
+{% endblock %}
