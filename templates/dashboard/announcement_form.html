@@ -1,0 +1,20 @@
+{% extends 'base.html' %}
+
+{% block title %}{% if form.instance.pk %}Edit Announcement{% else %}Post Announcement{% endif %} | PUYO{% endblock %}
+
+{% block content %}
+<section class="card">
+    <p class="eyebrow">Owner dashboard</p>
+    <h1>{% if form.instance.pk %}Edit Announcement{% else %}Post Announcement{% endif %}</h1>
+    <p>Announcements are visible to students currently assigned to the selected boarding house.</p>
+
+    <form method="post">
+        {% csrf_token %}
+        {{ form.as_p }}
+        <div class="form-actions">
+            <button type="submit">{% if form.instance.pk %}Save Changes{% else %}Post Announcement{% endif %}</button>
+            <a class="button button-secondary" href="{% url 'announcement_list' %}">Cancel</a>
+        </div>
+    </form>
+</section>
+{% endblock %}
