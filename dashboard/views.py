@@ -207,6 +207,36 @@ class AdminPanelView(OwnerRequiredMixin, TemplateView):
         return context
 
 
+class BoardingHouseDetailView(LoginRequiredMixin, DetailView):
+    model = BoardingHouse
+    template_name = "dashboard/boarding_house_detail.html"
+    context_object_name = "house"
+
+    def get_queryset(self):
+        user = self.request.user
+        if user.role == CustomUser.Role.OWNER:
+            owner = Owner.objects.filter(user=user).first()
+            if owner is None:
+                return BoardingHouse.objects.none()
+            return BoardingHouse.objects.filter(owner=owner)
+
+        if user.role == CustomUser.Role.STUDENT:
+            student = Student.objects.filter(user=user).first()
+            if student is None:
+                return BoardingHouse.objects.none()
+            return BoardingHouse.objects.filter(
+                rooms__tenancies__student=student,
+                rooms__tenancies__status=Tenancy.Status.ACTIVE,
+            ).distinct()
+
+        return BoardingHouse.objects.none()
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["is_owner"] = self.request.user.role == CustomUser.Role.OWNER
+        return context
+
+
 # ============================================================================
 # Boarding House CRUD Views
 # ============================================================================
