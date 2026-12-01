@@ -176,6 +176,11 @@ class DashboardView(LoginRequiredMixin, TemplateView):
             context["active_tenancy"] = active_tenancy
             context["past_tenancies"] = past_tenancies
             context["student_bills"] = student_bills[:5]
+            context["recent_announcements"] = (
+                active_tenancy.room.house.announcements.all()[:3]
+                if active_tenancy
+                else Announcement.objects.none()
+            )
             context["active_bills_count"] = student_bills.filter(
                 status__in=[Bill.Status.UNPAID, Bill.Status.PARTIAL, Bill.Status.OVERDUE]
             ).count()
