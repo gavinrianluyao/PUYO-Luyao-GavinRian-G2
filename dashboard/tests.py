@@ -319,6 +319,56 @@ class RoomAssignmentTests(TestCase):
         self.assertContains(response, "3500.00")
         self.assertContains(response, "No loud noise after 10 PM")
 
+    def test_student_can_view_only_their_active_boarding_house_information(self):
+        unsafe_rules = '<script>alert("unsafe")</script>'
+        self.house.house_rules = unsafe_rules
+        self.house.save(update_fields=["house_rules"])
+        tenancy = Tenancy.objects.create(
+            student=self.student1,
+            room=self.room,
+            start_date=date.today(),
+            monthly_rent=Decimal("3500.00"),
+        )
+        other_house = BoardingHouse.objects.create(
+            owner=self.owner2,
+            name="Other Owner's House",
+            address="789 Avenue",
+            house_rules="Other owner's private rules.",
+        )
+        other_room = Room.objects.create(
+            house=other_house,
+            room_number="301",
+            capacity=1,
+            monthly_rate=Decimal("3000.00"),
+        )
+        Tenancy.objects.create(
+            student=self.student2,
+            room=other_room,
+            start_date=date.today(),
+            monthly_rent=Decimal("3000.00"),
+        )
+
+        self.client.force_login(self.student_user1)
+        url = reverse("boarding_house_detail", kwargs={"pk": self.house.pk})
+        response = self.client.get(url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Sunrise Dormitory")
+        self.assertContains(response, "123 University Ave")
+        self.assertContains(
+            response, "&lt;script&gt;alert(&quot;unsafe&quot;)&lt;/script&gt;"
+        )
+        self.assertNotContains(response, unsafe_rules)
+
+        response = self.client.get(
+            reverse("boarding_house_detail", kwargs={"pk": other_house.pk})
+        )
+        self.assertEqual(response.status_code, 404)
+
+        tenancy.end_tenancy(end_date=date.today())
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 404)
+
     # ------------------------------------------------------------------------
     # Full CRUD Flow Tests (Vertical Slice Requirements)
     # ------------------------------------------------------------------------
@@ -358,6 +408,12 @@ class RoomAssignmentTests(TestCase):
         self.assertContains(response, "Boarding house updated successfully.")
         new_house.refresh_from_db()
         self.assertEqual(new_house.name, "Moonlight Dormitory Updated")
+        response = self.client.get(
+            reverse("boarding_house_detail", kwargs={"pk": new_house.pk})
+        )
+        self.assertContains(response, "Moonlight Dormitory Updated")
+        self.assertContains(response, "456 College Blvd Updated")
+        self.assertContains(response, "Gate closes at midnight.")
 
         # DELETE
         response = self.client.post(
@@ -629,6 +685,11 @@ class RoomAssignmentTests(TestCase):
         # Attempt to delete Owner 2's house
         response = self.client.post(
             reverse("boarding_house_delete", kwargs={"pk": other_house.pk})
+        )
+        self.assertEqual(response.status_code, 404)
+
+        response = self.client.get(
+            reverse("boarding_house_detail", kwargs={"pk": other_house.pk})
         )
         self.assertEqual(response.status_code, 404)
 

@@ -10,6 +10,7 @@ from .views import (
     BillVoidView,
     BoardingHouseCreateView,
     BoardingHouseDeleteView,
+    BoardingHouseDetailView,
     BoardingHouseUpdateView,
     DashboardView,
     EndTenancyView,
@@ -36,6 +37,11 @@ urlpatterns = [
         "boarding-houses/add/",
         BoardingHouseCreateView.as_view(),
         name="boarding_house_add",
+    ),
+    path(
+        "boarding-houses/<int:pk>/",
+        BoardingHouseDetailView.as_view(),
+        name="boarding_house_detail",
     ),
     path(
         "boarding-houses/<int:pk>/edit/",

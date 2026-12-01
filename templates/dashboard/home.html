@@ -96,6 +96,7 @@
                                 <p style="margin: 0.2rem 0; color: #64748b; font-size: 0.9rem;">{{ house.address }}</p>
                             </div>
                             <div style="gap: 0.5rem; display: flex; align-items: center;">
+                                <a class="button button-secondary" style="padding: 0.3rem 0.6rem; font-size: 0.8rem;" href="{% url 'boarding_house_detail' house.pk %}">View Details</a>
                                 <a class="button button-secondary" style="padding: 0.3rem 0.6rem; font-size: 0.8rem;" href="{% url 'boarding_house_edit' house.pk %}">Edit House</a>
                                 <a class="button button-danger" style="padding: 0.3rem 0.6rem; font-size: 0.8rem;" href="{% url 'boarding_house_delete' house.pk %}">Delete House</a>
                             </div>
@@ -185,6 +186,7 @@
                         <dd><span class="badge badge-active">Active Tenancy</span></dd>
                     </div>
                 </dl>
+                <a class="button button-secondary" href="{% url 'boarding_house_detail' active_tenancy.room.house.pk %}">View Boarding House Information</a>
             </div>
 
             {% if house_rules %}
