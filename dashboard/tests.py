@@ -516,6 +516,46 @@ class RoomAssignmentTests(TestCase):
         self.assertContains(response, "3500.00")
         self.assertContains(response, "No loud noise after 10 PM")
 
+    def test_student_dashboard_shows_only_active_house_announcements(self):
+        other_house = BoardingHouse.objects.create(
+            owner=self.owner2,
+            name="Other Boarding House",
+            address="789 Avenue",
+        )
+        own_announcement = Announcement.objects.create(
+            house=self.house,
+            posted_by=self.owner,
+            title="Water maintenance",
+            content='<script>alert("notice")</script>',
+        )
+        other_announcement = Announcement.objects.create(
+            house=other_house,
+            posted_by=self.owner2,
+            title="Other house notice",
+            content="This notice is for another house.",
+        )
+        tenancy = Tenancy.objects.create(
+            student=self.student1,
+            room=self.room,
+            start_date=date.today(),
+            monthly_rent=Decimal("3500.00"),
+        )
+        self.client.force_login(self.student_user1)
+
+        response = self.client.get(reverse("dashboard"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, own_announcement.title)
+        self.assertContains(
+            response, "&lt;script&gt;alert(&quot;notice&quot;)&lt;/script&gt;"
+        )
+        self.assertNotContains(response, '<script>alert("notice")</script>')
+        self.assertNotContains(response, other_announcement.title)
+
+        tenancy.end_tenancy(end_date=date.today())
+        response = self.client.get(reverse("dashboard"))
+        self.assertNotContains(response, own_announcement.title)
+
     def test_student_can_view_only_their_active_boarding_house_information(self):
         unsafe_rules = '<script>alert("unsafe")</script>'
         self.house.house_rules = unsafe_rules
