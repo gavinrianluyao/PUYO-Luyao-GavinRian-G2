@@ -196,6 +196,24 @@
                 </div>
             {% endif %}
 
+            <div class="subcard">
+                <div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap;">
+                    <h2>Recent Announcements</h2>
+                    <a href="{% url 'announcement_list' %}" style="font-size: 0.85rem; font-weight: 600;">View All &rarr;</a>
+                </div>
+                {% if recent_announcements %}
+                    {% for announcement in recent_announcements %}
+                        <article style="border-top: 1px solid #e2e8f0; padding-top: 1rem; margin-top: 1rem;">
+                            <p class="eyebrow">{{ announcement.posted_at|date:"N j, Y, P" }}</p>
+                            <h3>{{ announcement.title }}</h3>
+                            <div style="white-space: pre-line;">{{ announcement.content }}</div>
+                        </article>
+                    {% endfor %}
+                {% else %}
+                    <p>No announcements have been posted for your boarding house.</p>
+                {% endif %}
+            </div>
+
         {% else %}
             <div class="subcard">
                 <h2>Room Assignment</h2>
