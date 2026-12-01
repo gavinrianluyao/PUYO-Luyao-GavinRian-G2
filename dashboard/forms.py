@@ -2,7 +2,15 @@ from django import forms
 from django.core.exceptions import ValidationError
 from django.utils import timezone
 from accounts.models import CustomUser, Student
-from .models import Bill, BillItem, BoardingHouse, Payment, Room, Tenancy
+from .models import (
+    Announcement,
+    Bill,
+    BillItem,
+    BoardingHouse,
+    Payment,
+    Room,
+    Tenancy,
+)
 
 
 class BoardingHouseForm(forms.ModelForm):
@@ -17,6 +25,42 @@ class BoardingHouseForm(forms.ModelForm):
                 }
             ),
         }
+
+
+class AnnouncementForm(forms.ModelForm):
+    title = forms.CharField(max_length=150, strip=False)
+    content = forms.CharField(
+        strip=False,
+        widget=forms.Textarea(
+            attrs={
+                "rows": 6,
+                "placeholder": "Share an update with residents of this house.",
+            }
+        ),
+    )
+
+    class Meta:
+        model = Announcement
+        fields = ("house", "title", "content")
+
+    def __init__(self, *args, owner=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        if owner is not None:
+            self.fields["house"].queryset = BoardingHouse.objects.filter(
+                owner=owner
+            ).order_by("name", "house_id")
+
+    def clean_title(self):
+        title = self.cleaned_data["title"]
+        if not title.strip():
+            raise forms.ValidationError("Enter a title for the announcement.")
+        return title.strip()
+
+    def clean_content(self):
+        content = self.cleaned_data["content"]
+        if not content.strip():
+            raise forms.ValidationError("Enter announcement content.")
+        return content.strip()
 
 
 class RoomForm(forms.ModelForm):

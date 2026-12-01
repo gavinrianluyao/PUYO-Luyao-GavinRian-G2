@@ -1,6 +1,10 @@
 from django.urls import path
 from .views import (
     AdminPanelView,
+    AnnouncementCreateView,
+    AnnouncementDeleteView,
+    AnnouncementListView,
+    AnnouncementUpdateView,
     BillCreateView,
     BillDetailView,
     BillItemCreateView,
@@ -32,6 +36,27 @@ from .views import (
 urlpatterns = [
     path("", DashboardView.as_view(), name="dashboard"),
     path("admin-panel/", AdminPanelView.as_view(), name="admin_panel"),
+    # House announcements
+    path(
+        "announcements/",
+        AnnouncementListView.as_view(),
+        name="announcement_list",
+    ),
+    path(
+        "announcements/add/",
+        AnnouncementCreateView.as_view(),
+        name="announcement_add",
+    ),
+    path(
+        "announcements/<int:pk>/edit/",
+        AnnouncementUpdateView.as_view(),
+        name="announcement_edit",
+    ),
+    path(
+        "announcements/<int:pk>/delete/",
+        AnnouncementDeleteView.as_view(),
+        name="announcement_delete",
+    ),
     # Boarding House CRUD
     path(
         "boarding-houses/add/",

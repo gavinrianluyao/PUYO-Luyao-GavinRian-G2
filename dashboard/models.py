@@ -40,6 +40,51 @@ class BoardingHouse(models.Model):
         return self.rooms.filter(status=Room.Status.OCCUPIED)
 
 
+class Announcement(models.Model):
+    announcement_id = models.AutoField(primary_key=True)
+    house = models.ForeignKey(
+        BoardingHouse,
+        on_delete=models.CASCADE,
+        related_name="announcements",
+    )
+    posted_by = models.ForeignKey(
+        Owner,
+        on_delete=models.PROTECT,
+        related_name="posted_announcements",
+    )
+    title = models.CharField(max_length=150)
+    content = models.TextField()
+    posted_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "dashboard_announcement"
+        verbose_name = "Announcement"
+        verbose_name_plural = "Announcements"
+        ordering = ["-posted_at", "-announcement_id"]
+
+    def __str__(self):
+        return self.title
+
+    def clean(self):
+        super().clean()
+        errors = {}
+        if self.house_id and self.posted_by_id:
+            if self.house.owner_id != self.posted_by_id:
+                errors["posted_by"] = (
+                    "Announcements must be posted by the owner of the house."
+                )
+        if self.title is not None and not self.title.strip():
+            errors["title"] = "Enter a title for the announcement."
+        if self.content is not None and not self.content.strip():
+            errors["content"] = "Enter announcement content."
+        if errors:
+            raise ValidationError(errors)
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+
 class Room(models.Model):
     class Status(models.TextChoices):
         AVAILABLE = "AVAILABLE", "Available"

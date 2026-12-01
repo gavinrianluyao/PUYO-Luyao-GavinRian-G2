@@ -1,0 +1,56 @@
+{% extends 'base.html' %}
+
+{% block title %}Announcements | PUYO{% endblock %}
+
+{% block content %}
+<section class="card">
+    <p class="eyebrow">{% if is_owner %}Owner dashboard{% else %}Your accommodation{% endif %}</p>
+    <h1>Announcements</h1>
+    {% if is_owner %}
+        <p>Post updates for residents of boarding houses you own.</p>
+        <div class="actions-row">
+            <a class="button" href="{% url 'announcement_add' %}">+ Post Announcement</a>
+            <a class="button button-secondary" href="{% url 'dashboard' %}">Dashboard Overview</a>
+        </div>
+    {% else %}
+        <p>Announcements for your currently assigned boarding house.</p>
+    {% endif %}
+
+    {% if announcements %}
+        {% for announcement in announcements %}
+            <article class="subcard">
+                <p class="eyebrow">{{ announcement.house.name }} · {{ announcement.posted_at|date:"N j, Y, P" }}</p>
+                <h2>{{ announcement.title }}</h2>
+                <div style="white-space: pre-line;">{{ announcement.content }}</div>
+                {% if is_owner %}
+                    <div class="actions-row">
+                        <a class="button button-secondary" href="{% url 'announcement_edit' announcement.pk %}">Edit</a>
+                        <a class="button button-danger" href="{% url 'announcement_delete' announcement.pk %}">Delete</a>
+                    </div>
+                {% endif %}
+            </article>
+        {% endfor %}
+
+        {% if is_paginated %}
+            <nav aria-label="Announcement pages" style="display: flex; gap: 1rem; align-items: center; justify-content: center; margin-top: 1rem;">
+                {% if page_obj.has_previous %}
+                    <a href="?page={{ page_obj.previous_page_number }}">Previous</a>
+                {% endif %}
+                <span>Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+                {% if page_obj.has_next %}
+                    <a href="?page={{ page_obj.next_page_number }}">Next</a>
+                {% endif %}
+            </nav>
+        {% endif %}
+    {% else %}
+        <div class="subcard">
+            {% if is_owner %}
+                <p>No announcements have been posted for your boarding houses.</p>
+                <a class="button" href="{% url 'announcement_add' %}">Post an Announcement</a>
+            {% else %}
+                <p>There are no announcements for your current boarding house.</p>
+            {% endif %}
+        </div>
+    {% endif %}
+</section>
+{% endblock %}
