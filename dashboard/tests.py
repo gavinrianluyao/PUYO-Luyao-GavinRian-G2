@@ -9,7 +9,204 @@ from django.urls import reverse
 
 from accounts.models import CustomUser, Owner, Student
 from dashboard.forms import TenancyUpdateForm
-from dashboard.models import BoardingHouse, Room, Tenancy
+from dashboard.models import Announcement, BoardingHouse, Room, Tenancy
+
+
+class AnnouncementTests(TestCase):
+    def setUp(self):
+        self.owner_user = CustomUser.objects.create_user(
+            username="announcementowner",
+            email="announcementowner@example.com",
+            password="OwnerPassword123!",
+            role=CustomUser.Role.OWNER,
+        )
+        self.owner = Owner.objects.get(user=self.owner_user)
+        self.other_owner_user = CustomUser.objects.create_user(
+            username="otherannouncementowner",
+            email="otherannouncementowner@example.com",
+            password="OwnerPassword123!",
+            role=CustomUser.Role.OWNER,
+        )
+        self.other_owner = Owner.objects.get(user=self.other_owner_user)
+        self.student_user = CustomUser.objects.create_user(
+            username="announcementstudent",
+            email="announcementstudent@example.com",
+            password="StudentPass123!",
+            role=CustomUser.Role.STUDENT,
+        )
+        self.student = Student.objects.get(user=self.student_user)
+        self.house = BoardingHouse.objects.create(
+            owner=self.owner,
+            name="Owner House",
+            address="100 Owner Street",
+        )
+        self.room = Room.objects.create(
+            house=self.house,
+            room_number="A1",
+            capacity=2,
+            monthly_rate=Decimal("2500.00"),
+        )
+        self.tenancy = Tenancy.objects.create(
+            student=self.student,
+            room=self.room,
+            start_date=date.today(),
+            monthly_rent=Decimal("2500.00"),
+        )
+        self.other_house = BoardingHouse.objects.create(
+            owner=self.other_owner,
+            name="Other Owner House",
+            address="200 Other Street",
+        )
+
+    def create_announcement(self, house=None, posted_by=None, **kwargs):
+        return Announcement.objects.create(
+            house=house or self.house,
+            posted_by=posted_by or self.owner,
+            title=kwargs.pop("title", "Water maintenance"),
+            content=kwargs.pop("content", "Water service is unavailable at noon."),
+            **kwargs,
+        )
+
+    def test_owner_can_create_edit_and_delete_announcement(self):
+        self.client.force_login(self.owner_user)
+        response = self.client.post(
+            reverse("announcement_add"),
+            {
+                "house": self.house.pk,
+                "title": "Water maintenance",
+                "content": "Water service is unavailable at noon.",
+                "posted_by": self.other_owner.pk,
+            },
+        )
+
+        self.assertRedirects(response, reverse("announcement_list"))
+        announcement = Announcement.objects.get()
+        self.assertEqual(announcement.house, self.house)
+        self.assertEqual(announcement.posted_by, self.owner)
+        self.assertTrue(announcement.posted_at)
+
+        response = self.client.post(
+            reverse("announcement_edit", kwargs={"pk": announcement.pk}),
+            {
+                "house": self.house.pk,
+                "title": "Updated maintenance",
+                "content": "Service has been restored.",
+            },
+        )
+        self.assertRedirects(response, reverse("announcement_list"))
+        announcement.refresh_from_db()
+        self.assertEqual(announcement.title, "Updated maintenance")
+        self.assertEqual(announcement.posted_by, self.owner)
+
+        response = self.client.post(
+            reverse("announcement_delete", kwargs={"pk": announcement.pk}),
+            follow=True,
+        )
+        self.assertContains(response, "Announcement deleted successfully.")
+        self.assertFalse(Announcement.objects.filter(pk=announcement.pk).exists())
+        self.assertTrue(BoardingHouse.objects.filter(pk=self.house.pk).exists())
+
+    def test_announcement_forms_restrict_houses_and_require_content(self):
+        self.client.force_login(self.owner_user)
+
+        response = self.client.post(
+            reverse("announcement_add"),
+            {
+                "house": self.other_house.pk,
+                "title": "Unauthorized house",
+                "content": "This should not be saved.",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Select a valid choice")
+        self.assertFalse(Announcement.objects.exists())
+
+        response = self.client.post(
+            reverse("announcement_add"),
+            {"house": self.house.pk, "title": " ", "content": " "},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Enter a title for the announcement.")
+        self.assertContains(response, "Enter announcement content.")
+        self.assertFalse(Announcement.objects.exists())
+
+    def test_student_sees_only_current_house_announcements_as_read_only(self):
+        announcement = self.create_announcement(
+            content='<script>alert("notice")</script>'
+        )
+        other_announcement = self.create_announcement(
+            house=self.other_house,
+            posted_by=self.other_owner,
+            title="Private notice",
+            content="For another owner's tenants.",
+        )
+        self.client.force_login(self.student_user)
+
+        response = self.client.get(reverse("announcement_list"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, announcement.title)
+        self.assertContains(
+            response, "&lt;script&gt;alert(&quot;notice&quot;)&lt;/script&gt;"
+        )
+        self.assertNotContains(response, '<script>alert("notice")</script>')
+        self.assertNotContains(response, other_announcement.title)
+        self.assertNotContains(response, reverse("announcement_add"))
+
+        response = self.client.get(
+            reverse(
+                "boarding_house_detail",
+                kwargs={"pk": self.house.pk},
+            )
+        )
+        self.assertContains(response, announcement.title)
+
+        response = self.client.get(reverse("announcement_add"))
+        self.assertEqual(response.status_code, 403)
+        response = self.client.get(
+            reverse("announcement_edit", kwargs={"pk": announcement.pk})
+        )
+        self.assertEqual(response.status_code, 403)
+        response = self.client.post(
+            reverse("announcement_delete", kwargs={"pk": announcement.pk})
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(
+            Announcement.objects.filter(pk=announcement.pk).exists()
+        )
+
+        self.tenancy.end_tenancy(end_date=date.today())
+        response = self.client.get(reverse("announcement_list"))
+        self.assertNotContains(response, announcement.title)
+
+    def test_owner_announcement_list_and_mutations_are_house_scoped(self):
+        own_announcement = self.create_announcement()
+        other_announcement = self.create_announcement(
+            house=self.other_house,
+            posted_by=self.other_owner,
+            title="Other owner's announcement",
+        )
+        self.client.force_login(self.owner_user)
+
+        response = self.client.get(reverse("announcement_list"))
+        self.assertContains(response, own_announcement.title)
+        self.assertNotContains(response, other_announcement.title)
+
+        response = self.client.get(
+            reverse("announcement_edit", kwargs={"pk": other_announcement.pk})
+        )
+        self.assertEqual(response.status_code, 404)
+        response = self.client.post(
+            reverse("announcement_delete", kwargs={"pk": other_announcement.pk})
+        )
+        self.assertEqual(response.status_code, 404)
+        self.assertTrue(
+            Announcement.objects.filter(pk=other_announcement.pk).exists()
+        )
+
+    def test_model_rejects_announcement_posted_for_another_owners_house(self):
+        with self.assertRaises(ValidationError):
+            self.create_announcement(posted_by=self.other_owner)
 
 
 class RoomAssignmentTests(TestCase):
