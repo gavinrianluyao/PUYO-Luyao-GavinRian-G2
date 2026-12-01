@@ -19,6 +19,7 @@ from django.views.generic import (
 
 from accounts.models import CustomUser, Owner, Student
 from .forms import (
+    AnnouncementForm,
     BillCreateForm,
     BillItemForm,
     BillUpdateForm,
@@ -31,6 +32,7 @@ from .forms import (
     TenancyUpdateForm,
 )
 from .models import (
+    Announcement,
     Bill,
     BillItem,
     BoardingHouse,
@@ -234,7 +236,91 @@ class BoardingHouseDetailView(LoginRequiredMixin, DetailView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["is_owner"] = self.request.user.role == CustomUser.Role.OWNER
+        context["announcements"] = self.object.announcements.select_related(
+            "posted_by"
+        )[:5]
         return context
+
+
+class AnnouncementListView(LoginRequiredMixin, ListView):
+    model = Announcement
+    template_name = "dashboard/announcement_list.html"
+    context_object_name = "announcements"
+    paginate_by = 20
+
+    def get_queryset(self):
+        user = self.request.user
+        announcements = Announcement.objects.select_related("house", "posted_by")
+        if user.role == CustomUser.Role.OWNER:
+            owner = Owner.objects.filter(user=user).first()
+            if owner is None:
+                return announcements.none()
+            return announcements.filter(house__owner=owner)
+
+        if user.role == CustomUser.Role.STUDENT:
+            student = Student.objects.filter(user=user).first()
+            if student is None:
+                return announcements.none()
+            return announcements.filter(
+                house__rooms__tenancies__student=student,
+                house__rooms__tenancies__status=Tenancy.Status.ACTIVE,
+            ).distinct()
+
+        return announcements.none()
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["is_owner"] = self.request.user.role == CustomUser.Role.OWNER
+        return context
+
+
+class AnnouncementCreateView(
+    OwnerRequiredMixin, SuccessMessageMixin, CreateView
+):
+    model = Announcement
+    form_class = AnnouncementForm
+    template_name = "dashboard/announcement_form.html"
+    success_url = reverse_lazy("announcement_list")
+    success_message = "Announcement posted successfully."
+
+    def get_form_kwargs(self):
+        kwargs = super().get_form_kwargs()
+        kwargs["owner"] = self.get_owner_profile()
+        return kwargs
+
+    def form_valid(self, form):
+        form.instance.posted_by = self.get_owner_profile()
+        return super().form_valid(form)
+
+
+class AnnouncementUpdateView(
+    OwnerRequiredMixin, SuccessMessageMixin, UpdateView
+):
+    model = Announcement
+    form_class = AnnouncementForm
+    template_name = "dashboard/announcement_form.html"
+    success_url = reverse_lazy("announcement_list")
+    success_message = "Announcement updated successfully."
+
+    def get_queryset(self):
+        return Announcement.objects.filter(house__owner=self.get_owner_profile())
+
+    def get_form_kwargs(self):
+        kwargs = super().get_form_kwargs()
+        kwargs["owner"] = self.get_owner_profile()
+        return kwargs
+
+
+class AnnouncementDeleteView(
+    OwnerRequiredMixin, SuccessMessageMixin, DeleteView
+):
+    model = Announcement
+    template_name = "dashboard/confirm_delete.html"
+    success_url = reverse_lazy("announcement_list")
+    success_message = "Announcement deleted successfully."
+
+    def get_queryset(self):
+        return Announcement.objects.filter(house__owner=self.get_owner_profile())
 
 
 # ============================================================================
