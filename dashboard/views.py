@@ -733,8 +733,7 @@ class BillDetailView(OwnerRequiredMixin, DetailView):
 
     def get_object(self, queryset=None):
         bill = super().get_object(queryset)
-        bill.update_status(save=True)
-        check_and_create_bill_reminders(bill)
+        refresh_bill_status(bill)
         return bill
 
     def get_context_data(self, **kwargs):

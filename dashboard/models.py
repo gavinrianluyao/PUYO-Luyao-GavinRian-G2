@@ -384,6 +384,8 @@ class Bill(models.Model):
 
     @property
     def balance_remaining(self):
+        if self.status == self.Status.VOID:
+            return Decimal("0.00")
         return max(Decimal("0.00"), self.total_amount - self.total_payments)
 
     @property
