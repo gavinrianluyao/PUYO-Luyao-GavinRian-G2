@@ -1156,10 +1156,33 @@ class BillingTests(TestCase):
             charge_type=BillItem.ChargeType.RENT,
             amount=Decimal("3000.00"),
         )
+        Payment.objects.create(
+            bill=bill,
+            recorded_by=self.owner,
+            amount_paid=Decimal("500.00"),
+            payment_date=date(2026, 6, 4),
+            method=Payment.Method.CASH,
+        )
         bill.void_bill()
         bill.refresh_from_db()
         self.assertEqual(bill.status, Bill.Status.VOID)
+        self.assertEqual(bill.total_payments, Decimal("500.00"))
+        self.assertEqual(bill.balance_remaining, Decimal("0.00"))
         self.assertFalse(bill.can_edit)
+        self.client.force_login(self.owner_user)
+        response = self.client.get(reverse("bill_detail", kwargs={"pk": bill.pk}))
+        self.assertContains(response, "Payment Status")
+        self.assertContains(response, "Amount Due")
+        self.assertContains(response, "₱0.00")
+        self.assertNotContains(response, "Record a Payment")
+
+        self.client.force_login(self.student_user)
+        response = self.client.get(
+            reverse("student_bill_detail", kwargs={"pk": bill.pk})
+        )
+        self.assertContains(response, "Payment Status")
+        self.assertContains(response, "Amount Due")
+        self.assertContains(response, "₱0.00")
         # Cannot record payment on Void bill
         with self.assertRaises(ValidationError):
             p = Payment(
@@ -1262,6 +1285,17 @@ class BillingTests(TestCase):
         bill.refresh_from_db()
         self.assertEqual(bill.status, Bill.Status.PAID)
 
+        # Owner details expose the SDD-required statement fields.
+        self.client.force_login(self.owner_user)
+        response = self.client.get(reverse("bill_detail", kwargs={"pk": bill.pk}))
+        self.assertContains(response, "Billing Period")
+        self.assertContains(response, "July 1, 2026 to July 31, 2026")
+        self.assertContains(response, "Due Date")
+        self.assertContains(response, "July 5, 2026")
+        self.assertContains(response, "Payment Status")
+        self.assertContains(response, "Amount Due")
+        self.assertContains(response, "₱0.00")
+
         # 4. Student views statement via UI (BR-007, BR-037)
         self.client.force_login(self.student_user)
         response = self.client.get(reverse("student_bill_detail", kwargs={"pk": bill.pk}))
@@ -1269,6 +1303,13 @@ class BillingTests(TestCase):
         self.assertContains(response, "July Utilities")
         self.assertContains(response, "Fully paid via GCash")
         self.assertContains(response, "Paid")
+        self.assertContains(response, "Billing Period")
+        self.assertContains(response, "July 1, 2026 to July 31, 2026")
+        self.assertContains(response, "Due Date")
+        self.assertContains(response, "July 5, 2026")
+        self.assertContains(response, "Payment Status")
+        self.assertContains(response, "Amount Due")
+        self.assertContains(response, "₱0.00")
 
     def test_student_history_includes_ended_tenancies_and_their_payments(self):
         historical_bill, _ = self.create_bill_with_item(
