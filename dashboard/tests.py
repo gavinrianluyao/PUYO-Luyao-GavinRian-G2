@@ -1270,6 +1270,154 @@ class BillingTests(TestCase):
         self.assertContains(response, "Fully paid via GCash")
         self.assertContains(response, "Paid")
 
+    def test_student_history_includes_ended_tenancies_and_their_payments(self):
+        historical_bill, _ = self.create_bill_with_item(
+            period_start=date(2026, 4, 1)
+        )
+        Payment.objects.create(
+            bill=historical_bill,
+            recorded_by=self.owner,
+            amount_paid=Decimal("1000.00"),
+            payment_date=date(2026, 4, 5),
+            method=Payment.Method.CASH,
+            remarks="Historical partial payment",
+        )
+        settled_bill = Bill.objects.create(
+            tenancy=self.tenancy,
+            created_by=self.owner,
+            period_start=date(2026, 3, 1),
+            period_end=date(2026, 3, 31),
+            due_date=date(2026, 3, 5),
+        )
+        BillItem.objects.create(
+            bill=settled_bill,
+            charge_type=BillItem.ChargeType.RENT,
+            amount=Decimal("500.00"),
+        )
+        Payment.objects.create(
+            bill=settled_bill,
+            recorded_by=self.owner,
+            amount_paid=Decimal("500.00"),
+            payment_date=date(2026, 3, 5),
+            method=Payment.Method.BANK,
+            remarks="Historical paid receipt",
+        )
+        self.tenancy.end_tenancy(end_date=date.today())
+
+        current_tenancy = Tenancy.objects.create(
+            student=self.student,
+            room=self.room,
+            start_date=date.today(),
+            monthly_rent=Decimal("3000.00"),
+        )
+        current_bill = Bill.objects.create(
+            tenancy=current_tenancy,
+            created_by=self.owner,
+            period_start=date(2026, 12, 1),
+            period_end=date(2026, 12, 31),
+            due_date=date(2026, 12, 5),
+            total_amount=Decimal("2000.00"),
+        )
+
+        other_student_user = CustomUser.objects.create_user(
+            username="differentstudent",
+            email="differentstudent@example.com",
+            password="StudentPass123!",
+            role=CustomUser.Role.STUDENT,
+        )
+        other_student = Student.objects.get(user=other_student_user)
+        other_room = Room.objects.create(
+            house=self.house,
+            room_number="102",
+            capacity=1,
+            monthly_rate=Decimal("3000.00"),
+        )
+        other_tenancy = Tenancy.objects.create(
+            student=other_student,
+            room=other_room,
+            start_date=date.today(),
+            monthly_rent=Decimal("3000.00"),
+        )
+        other_bill = Bill.objects.create(
+            tenancy=other_tenancy,
+            created_by=self.owner,
+            period_start=date(2026, 12, 1),
+            period_end=date(2026, 12, 31),
+            due_date=date(2026, 12, 5),
+            total_amount=Decimal("9000.00"),
+        )
+
+        self.client.force_login(self.student_user)
+        response = self.client.get(reverse("student_bill_list"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["paginator"].count, 3)
+        self.assertEqual(response.context["active_bills_count"], 2)
+        self.assertEqual(response.context["settled_bills_count"], 1)
+        self.assertEqual(response.context["total_due"], Decimal("4000.00"))
+        self.assertContains(response, f"#{historical_bill.pk}")
+        self.assertContains(response, f"#{settled_bill.pk}")
+        self.assertContains(response, f"#{current_bill.pk}")
+        self.assertContains(response, "₱1000.00")
+        self.assertContains(response, "₱500.00")
+        self.assertNotContains(response, f"#{other_bill.pk}")
+
+        response = self.client.get(
+            reverse("student_bill_detail", kwargs={"pk": historical_bill.pk})
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Historical partial payment")
+        self.assertContains(response, "₱1000.00")
+
+        response = self.client.get(
+            reverse("student_bill_detail", kwargs={"pk": settled_bill.pk})
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Historical paid receipt")
+        self.assertContains(response, "Paid")
+
+        response = self.client.get(
+            reverse("student_bill_detail", kwargs={"pk": other_bill.pk})
+        )
+        self.assertEqual(response.status_code, 404)
+
+    def test_student_billing_history_is_paginated_without_losing_records(self):
+        bills = []
+        first_period = date.today() + timedelta(days=30)
+        for index in range(26):
+            period_start = first_period + timedelta(days=index * 35)
+            bills.append(
+                Bill.objects.create(
+                    tenancy=self.tenancy,
+                    created_by=self.owner,
+                    period_start=period_start,
+                    period_end=period_start + timedelta(days=30),
+                    due_date=period_start + timedelta(days=4),
+                    total_amount=Decimal("100.00"),
+                )
+            )
+
+        self.client.force_login(self.student_user)
+        first_page = self.client.get(reverse("student_bill_list"))
+
+        self.assertEqual(first_page.status_code, 200)
+        self.assertEqual(first_page.context["paginator"].count, 26)
+        self.assertEqual(len(first_page.context["bills"]), 25)
+        self.assertTrue(first_page.context["is_paginated"])
+
+        second_page = self.client.get(
+            reverse("student_bill_list"), {"page": 2}
+        )
+        self.assertEqual(second_page.status_code, 200)
+        self.assertEqual(len(second_page.context["bills"]), 1)
+        displayed_ids = {
+            bill.pk
+            for response in (first_page, second_page)
+            for bill in response.context["bills"]
+        }
+        self.assertEqual(displayed_ids, {bill.pk for bill in bills})
+        self.assertEqual(second_page.context["total_bill_count"], 26)
+
     def test_student_and_cross_owner_isolation(self):
         """Security: Students cannot access owner billing views; Owner A cannot access Owner B's bills."""
         bill = Bill.objects.create(
