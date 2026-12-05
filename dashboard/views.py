@@ -1,9 +1,13 @@
+from datetime import timedelta
+from decimal import Decimal
+
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 from django.contrib.messages.views import SuccessMessageMixin
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Count, DecimalField, F, Q, Sum, Value
+from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse_lazy
 from django.utils import timezone
@@ -73,6 +77,14 @@ def add_form_errors_as_messages(request, form):
     for errors in form.errors.values():
         for error in errors:
             messages.error(request, str(error))
+
+
+def refresh_bill_status(bill):
+    previous_status = bill.status
+    bill.update_status(save=False)
+    if bill.status != previous_status:
+        bill.save(update_fields=["status", "updated_at"])
+    check_and_create_bill_reminders(bill)
 
 
 # ============================================================================
@@ -906,52 +918,92 @@ class PaymentDeleteView(OwnerRequiredMixin, View):
 # ============================================================================
 
 
-class StudentBillListView(StudentRequiredMixin, TemplateView):
+class StudentBillListView(StudentRequiredMixin, ListView):
     template_name = "dashboard/student_bill_list.html"
+    context_object_name = "bills"
+    paginate_by = 25
+
+    def get_student_profile(self):
+        return getattr(self.request.user, "student_profile", None)
+
+    def get_student_bills(self):
+        student = self.get_student_profile()
+        if student is None:
+            return Bill.objects.none()
+        return Bill.objects.filter(tenancy__student=student)
+
+    def get_queryset(self):
+        student_bills = self.get_student_bills()
+        refresh_cutoff = timezone.now().date() + timedelta(days=3)
+        for bill in (
+            student_bills.exclude(
+                status__in=[Bill.Status.PAID, Bill.Status.VOID]
+            )
+            .filter(due_date__lte=refresh_cutoff)
+            .select_related(
+                "tenancy__student", "tenancy__room", "tenancy__room__house"
+            )
+            .prefetch_related("payments")
+            .iterator(chunk_size=100)
+        ):
+            refresh_bill_status(bill)
+
+        payment_total = Coalesce(
+            Sum("payments__amount_paid"),
+            Value(0),
+            output_field=DecimalField(max_digits=10, decimal_places=2),
+        )
+        return (
+            student_bills.select_related(
+                "tenancy",
+                "tenancy__room",
+                "tenancy__room__house",
+            )
+            .annotate(
+                history_total_paid=payment_total,
+                history_balance=F("total_amount") - F("history_total_paid"),
+            )
+            .order_by("-period_start", "-bill_id")
+        )
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        user = self.request.user
-        if not hasattr(user, "student_profile"):
-            student, _ = Student.objects.get_or_create(
-                user=user,
-                defaults={
-                    "full_name": user.get_full_name() or user.username,
-                    "contact_no": (user.contact_number or "")[:20],
-                },
-            )
-        else:
-            student = user.student_profile
-
-        # BR-037 & BR-038: All bills across current and previous tenancies
-        bills = (
-            Bill.objects.filter(tenancy__student=student)
-            .select_related("tenancy", "tenancy__room", "tenancy__room__house")
-            .prefetch_related("items", "payments")
-            .order_by("-due_date")
+        summary = {
+            "active_count": 0,
+            "settled_count": 0,
+            "total_due": Decimal("0.00"),
+        }
+        active_statuses = {
+            Bill.Status.UNPAID,
+            Bill.Status.PARTIAL,
+            Bill.Status.OVERDUE,
+        }
+        settled_statuses = {Bill.Status.PAID, Bill.Status.VOID}
+        payment_total = Coalesce(
+            Sum("payments__amount_paid"),
+            Value(0),
+            output_field=DecimalField(max_digits=10, decimal_places=2),
         )
+        for row in (
+            self.get_student_bills()
+            .values("bill_id", "status", "total_amount")
+            .annotate(total_paid=payment_total)
+            .iterator(chunk_size=500)
+        ):
+            if row["status"] in active_statuses:
+                summary["active_count"] += 1
+                summary["total_due"] += max(
+                    0, row["total_amount"] - row["total_paid"]
+                )
+            elif row["status"] in settled_statuses:
+                summary["settled_count"] += 1
 
-        for b in bills:
-            b.update_status(save=True)
-            check_and_create_bill_reminders(b)
-
-        active_bills = [
-            b
-            for b in bills
-            if b.status
-            in [Bill.Status.UNPAID, Bill.Status.PARTIAL, Bill.Status.OVERDUE]
-        ]
-        settled_bills = [
-            b
-            for b in bills
-            if b.status in [Bill.Status.PAID, Bill.Status.VOID]
-        ]
-
-        total_due = sum(b.balance_remaining for b in active_bills)
-
-        context["active_bills"] = active_bills
-        context["settled_bills"] = settled_bills
-        context["total_due"] = total_due
+        context["active_bills_count"] = summary["active_count"]
+        context["settled_bills_count"] = summary["settled_count"]
+        context["total_bill_count"] = (
+            summary["active_count"] + summary["settled_count"]
+        )
+        context["total_due"] = summary["total_due"]
         return context
 
 
@@ -969,12 +1021,19 @@ class StudentBillDetailView(StudentRequiredMixin, DetailView):
             Bill.objects.filter(tenancy__student=student)
             .select_related(
                 "tenancy",
+                "tenancy__student",
+                "tenancy__student__user",
                 "tenancy__room",
                 "tenancy__room__house",
                 "created_by",
             )
             .prefetch_related("items", "payments")
         )
+
+    def get_object(self, queryset=None):
+        bill = super().get_object(queryset)
+        refresh_bill_status(bill)
+        return bill
 
 
 class NotificationListView(StudentRequiredMixin, TemplateView):
