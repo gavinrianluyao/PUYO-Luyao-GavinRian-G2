@@ -137,7 +137,9 @@ class DashboardView(LoginRequiredMixin, TemplateView):
             )
             bills = Bill.objects.filter(
                 tenancy__room__house__owner=owner
-            ).select_related("tenancy", "tenancy__student")
+            ).select_related("tenancy", "tenancy__student").prefetch_related(
+                "payments"
+            )
 
             # Update statuses
             for b in bills:
@@ -157,8 +159,8 @@ class DashboardView(LoginRequiredMixin, TemplateView):
             context["maintenance_rooms_count"] = rooms.filter(
                 status=Room.Status.MAINTENANCE
             ).count()
-            context["active_tenancies"] = active_tenancies
             context["active_tenancies_count"] = active_tenancies.count()
+            context["active_tenancies"] = active_tenancies[:5]
             context["total_bills_count"] = bills.count()
             context["unpaid_bills_count"] = bills.filter(
                 status__in=[Bill.Status.UNPAID, Bill.Status.PARTIAL, Bill.Status.OVERDUE]
