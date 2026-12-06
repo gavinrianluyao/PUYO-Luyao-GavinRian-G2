@@ -1,13 +1,16 @@
 from datetime import timedelta
 from decimal import Decimal
+from io import BytesIO
+from xml.sax.saxutils import escape
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 from django.contrib.messages.views import SuccessMessageMixin
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Count, DecimalField, F, Q, Sum, Value
+from django.db.models import Case, Count, DecimalField, F, Q, Sum, Value, When
 from django.db.models.functions import Coalesce
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse_lazy
 from django.utils import timezone
@@ -19,6 +22,17 @@ from django.views.generic import (
     ListView,
     TemplateView,
     UpdateView,
+)
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.lib.units import mm
+from reportlab.platypus import (
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table,
+    TableStyle,
 )
 
 from accounts.models import CustomUser, Owner, Student
@@ -960,7 +974,17 @@ class StudentBillListView(StudentRequiredMixin, ListView):
             )
             .annotate(
                 history_total_paid=payment_total,
-                history_balance=F("total_amount") - F("history_total_paid"),
+                history_balance=Case(
+                    When(
+                        status=Bill.Status.VOID,
+                        then=Value(Decimal("0.00")),
+                    ),
+                    default=F("total_amount") - F("history_total_paid"),
+                    output_field=DecimalField(
+                        max_digits=10,
+                        decimal_places=2,
+                    ),
+                ),
             )
             .order_by("-period_start", "-bill_id")
         )
@@ -1033,6 +1057,172 @@ class StudentBillDetailView(StudentRequiredMixin, DetailView):
         bill = super().get_object(queryset)
         refresh_bill_status(bill)
         return bill
+
+
+class StudentBillStatementDownloadView(StudentBillDetailView):
+    def get(self, request, *args, **kwargs):
+        self.object = self.get_object()
+        bill = self.object
+        styles = getSampleStyleSheet()
+        buffer = BytesIO()
+        document = SimpleDocTemplate(
+            buffer,
+            pagesize=A4,
+            leftMargin=15 * mm,
+            rightMargin=15 * mm,
+            topMargin=15 * mm,
+            bottomMargin=15 * mm,
+            title=f"PUYO Bill Statement #{bill.bill_id}",
+            author="PUYO",
+        )
+        story = [
+            Paragraph("PUYO - Statement of Account", styles["Title"]),
+            Spacer(1, 4 * mm),
+            Paragraph(f"Bill #{bill.bill_id}", styles["Heading2"]),
+        ]
+
+        statement_details = [
+            ("Student", bill.tenancy.student.full_name),
+            ("Email", bill.tenancy.student.user.email),
+            ("Property", bill.tenancy.room.house.name),
+            ("Room", bill.tenancy.room.room_number),
+            (
+                "Billing Period",
+                f"{bill.period_start.isoformat()} to {bill.period_end.isoformat()}",
+            ),
+            ("Due Date", bill.due_date.isoformat()),
+            ("Payment Status", bill.get_status_display()),
+            ("Total Amount", f"PHP {bill.total_amount:,.2f}"),
+            ("Total Paid", f"PHP {bill.total_payments:,.2f}"),
+            ("Amount Due", f"PHP {bill.balance_remaining:,.2f}"),
+        ]
+        detail_rows = [
+            [
+                Paragraph(f"<b>{escape(label)}</b>", styles["BodyText"]),
+                Paragraph(escape(str(value)), styles["BodyText"]),
+            ]
+            for label, value in statement_details
+        ]
+        story.extend(
+            [
+                Table(
+                    detail_rows,
+                    colWidths=[38 * mm, 142 * mm],
+                    style=TableStyle(
+                        [
+                            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                        ]
+                    ),
+                ),
+                Spacer(1, 6 * mm),
+                Paragraph("Itemized Charges", styles["Heading2"]),
+            ]
+        )
+
+        charge_rows = [["Category", "Description", "Amount (PHP)"]]
+        charge_rows.extend(
+            [
+                [
+                    Paragraph(
+                        escape(item.get_charge_type_display()),
+                        styles["BodyText"],
+                    ),
+                    Paragraph(escape(item.description or "-"), styles["BodyText"]),
+                    f"{item.amount:,.2f}",
+                ]
+                for item in bill.items.all()
+            ]
+        )
+        story.extend(
+            [
+                Table(
+                    charge_rows,
+                    colWidths=[35 * mm, 100 * mm, 45 * mm],
+                    repeatRows=1,
+                    style=TableStyle(
+                        [
+                            (
+                                "BACKGROUND",
+                                (0, 0),
+                                (-1, 0),
+                                colors.HexColor("#e2e8f0"),
+                            ),
+                            (
+                                "GRID",
+                                (0, 0),
+                                (-1, -1),
+                                0.5,
+                                colors.HexColor("#cbd5e1"),
+                            ),
+                            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                            ("ALIGN", (2, 1), (2, -1), "RIGHT"),
+                            ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                            ("TOPPADDING", (0, 0), (-1, -1), 6),
+                        ]
+                    ),
+                ),
+                Spacer(1, 6 * mm),
+                Paragraph("Payment Records", styles["Heading2"]),
+            ]
+        )
+
+        payment_rows = [
+            ["Receipt #", "Date Paid", "Method", "Remarks", "Amount (PHP)"]
+        ]
+        payment_rows.extend(
+            [
+                [
+                    f"#{payment.payment_id}",
+                    payment.payment_date.isoformat(),
+                    Paragraph(
+                        escape(payment.get_method_display()),
+                        styles["BodyText"],
+                    ),
+                    Paragraph(escape(payment.remarks or "-"), styles["BodyText"]),
+                    f"{payment.amount_paid:,.2f}",
+                ]
+                for payment in bill.payments.all()
+            ]
+        )
+        if len(payment_rows) == 1:
+            payment_rows.append(["", "", "", "No payments recorded", ""])
+        story.append(
+            Table(
+                payment_rows,
+                colWidths=[20 * mm, 32 * mm, 32 * mm, 64 * mm, 32 * mm],
+                repeatRows=1,
+                style=TableStyle(
+                    [
+                        (
+                            "BACKGROUND",
+                            (0, 0),
+                            (-1, 0),
+                            colors.HexColor("#e2e8f0"),
+                        ),
+                        (
+                            "GRID",
+                            (0, 0),
+                            (-1, -1),
+                            0.5,
+                            colors.HexColor("#cbd5e1"),
+                        ),
+                        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                        ("ALIGN", (4, 1), (4, -1), "RIGHT"),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                        ("TOPPADDING", (0, 0), (-1, -1), 6),
+                    ]
+                ),
+            )
+        )
+
+        document.build(story)
+        response = HttpResponse(buffer.getvalue(), content_type="application/pdf")
+        response["Content-Disposition"] = (
+            f'attachment; filename="puyo-bill-statement-{bill.bill_id}.pdf"'
+        )
+        response["Cache-Control"] = "private, no-store"
+        return response
 
 
 class NotificationListView(StudentRequiredMixin, TemplateView):
