@@ -43,6 +43,46 @@
             <a class="button button-secondary" href="{% url 'admin_panel' %}">View Tenants</a>
         </div>
 
+        <div class="subcard">
+            <div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap;">
+                <h2>Active Tenants</h2>
+                <a href="{% url 'admin_panel' %}" style="font-size: 0.85rem; font-weight: 600;">Manage all tenants &rarr;</a>
+            </div>
+            {% if active_tenancies %}
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th scope="col">Student</th>
+                                <th scope="col">Boarding House</th>
+                                <th scope="col">Room</th>
+                                <th scope="col">Monthly Rent</th>
+                                <th scope="col">Move-in Date</th>
+                                <th scope="col">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for tenancy in active_tenancies %}
+                                <tr>
+                                    <td><strong>{{ tenancy.student.full_name }}</strong></td>
+                                    <td>{{ tenancy.room.house.name }}</td>
+                                    <td>Room {{ tenancy.room.room_number }}</td>
+                                    <td>₱{{ tenancy.monthly_rent }}</td>
+                                    <td>{{ tenancy.start_date }}</td>
+                                    <td>
+                                        <a class="button button-secondary" style="padding: 0.25rem 0.5rem; font-size: 0.75rem;" href="{% url 'tenancy_edit' tenancy.pk %}">Edit</a>
+                                        <a class="button button-danger" style="padding: 0.25rem 0.5rem; font-size: 0.75rem;" href="{% url 'tenancy_end' tenancy.pk %}">End</a>
+                                    </td>
+                                </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {% else %}
+                <p>No active tenants across your boarding houses yet. <a href="{% url 'room_assign' %}">Assign a student to a room</a>.</p>
+            {% endif %}
+        </div>
+
         {# Recent Bills Preview #}
         {% if recent_bills %}
             <div class="subcard">
