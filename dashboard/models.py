@@ -617,13 +617,41 @@ class Payment(models.Model):
                 {"amount_paid": "Payment amount must be greater than 0."}
             )
 
+        existing_payment = None
+        if self.pk:
+            existing_payment = Payment.objects.filter(pk=self.pk).only(
+                "bill_id", "amount_paid"
+            ).first()
+            if (
+                existing_payment
+                and existing_payment.bill_id != self.bill_id
+            ):
+                raise ValidationError(
+                    {
+                        "bill": (
+                            "A recorded payment cannot be reassigned to another bill."
+                        )
+                    }
+                )
+
+        if self.bill_id and self.recorded_by_id:
+            bill_owner_id = self.bill.tenancy.room.house.owner_id
+            if bill_owner_id != self.recorded_by_id:
+                raise ValidationError(
+                    {
+                        "recorded_by": (
+                            "Payments must be recorded by the owner of the bill's boarding house."
+                        )
+                    }
+                )
+
         if hasattr(self, "bill") and self.bill:
             if self.bill.status == Bill.Status.VOID:
                 raise ValidationError("Cannot record payment for a Void bill.")
 
             current_payments = self.bill.total_payments
-            if self.pk:
-                current_payments -= Payment.objects.get(pk=self.pk).amount_paid
+            if existing_payment:
+                current_payments -= existing_payment.amount_paid
 
             # BR-033: Total payments on a bill cannot exceed the bill's total amount
             if (current_payments + self.amount_paid) > self.bill.total_amount:
