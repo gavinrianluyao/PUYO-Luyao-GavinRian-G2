@@ -505,6 +505,61 @@ class RoomAssignmentTests(TestCase):
         single_room.refresh_from_db()
         self.assertEqual(single_room.status, Room.Status.AVAILABLE)
 
+    def test_owner_dashboard_lists_active_tenants_across_owned_houses_only(self):
+        second_house = BoardingHouse.objects.create(
+            owner=self.owner,
+            name="Cedar House",
+            address="200 Cedar Road",
+        )
+        second_room = Room.objects.create(
+            house=second_house,
+            room_number="201",
+            capacity=2,
+            monthly_rate=Decimal("4000.00"),
+        )
+        other_house = BoardingHouse.objects.create(
+            owner=self.owner2,
+            name="Private Other House",
+            address="Other Owner Address",
+        )
+        other_room = Room.objects.create(
+            house=other_house,
+            room_number="301",
+            capacity=1,
+            monthly_rate=Decimal("3000.00"),
+        )
+        Tenancy.objects.create(
+            student=self.student1,
+            room=self.room,
+            start_date=date.today(),
+            monthly_rent=Decimal("3500.00"),
+        )
+        Tenancy.objects.create(
+            student=self.student2,
+            room=second_room,
+            start_date=date.today(),
+            monthly_rent=Decimal("4000.00"),
+        )
+        Tenancy.objects.create(
+            student=self.student3,
+            room=other_room,
+            start_date=date.today(),
+            monthly_rent=Decimal("3000.00"),
+        )
+        self.client.force_login(self.owner_user)
+
+        response = self.client.get(reverse("dashboard"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["houses_count"], 2)
+        self.assertEqual(response.context["active_tenancies_count"], 2)
+        self.assertEqual(len(response.context["active_tenancies"]), 2)
+        self.assertContains(response, self.student1.full_name)
+        self.assertContains(response, self.student2.full_name)
+        self.assertContains(response, "Cedar House")
+        self.assertNotContains(response, self.student3.full_name)
+        self.assertNotContains(response, "Private Other House")
+
     def test_student_dashboard_displays_room_assignment_and_rules(self):
         """BR-044, BR-045: Student can view their own room assignment and house rules."""
         Tenancy.objects.create(
