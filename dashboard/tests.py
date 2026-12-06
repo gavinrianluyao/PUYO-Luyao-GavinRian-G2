@@ -1,5 +1,6 @@
 from datetime import date, timedelta
 from decimal import Decimal
+from io import StringIO
 from unittest.mock import patch
 from django.core.exceptions import ValidationError
 from django.core import mail
@@ -1090,6 +1091,158 @@ class BillingTests(TestCase):
         )
 
         self.assertNotEqual(bill.pk, replacement.pk)
+
+    @patch(
+        "dashboard.management.commands.generate_recurring_bills.timezone.localdate",
+        return_value=date(2026, 4, 10),
+    )
+    def test_recurring_billing_creates_current_month_rent_idempotently(self, _today):
+        other_student_user = CustomUser.objects.create_user(
+            username="recurringstudent2",
+            email="recurringstudent2@example.com",
+            password="StudentPass123!",
+            role=CustomUser.Role.STUDENT,
+        )
+        other_student = Student.objects.get(user=other_student_user)
+        other_house = BoardingHouse.objects.create(
+            owner=self.owner2,
+            name="Other Recurring House",
+            address="200 Other Street",
+        )
+        other_room = Room.objects.create(
+            house=other_house,
+            room_number="201",
+            capacity=1,
+            monthly_rate=Decimal("2000.00"),
+            status=Room.Status.AVAILABLE,
+        )
+        other_tenancy = Tenancy.objects.create(
+            student=other_student,
+            room=other_room,
+            start_date=date(2026, 1, 1),
+            monthly_rent=Decimal("2000.00"),
+        )
+        output = StringIO()
+
+        call_command("generate_recurring_bills", stdout=output)
+
+        bill = Bill.objects.get(
+            tenancy=self.tenancy,
+            period_start=date(2026, 4, 1),
+            period_end=date(2026, 4, 30),
+        )
+        self.assertEqual(bill.created_by, self.owner)
+        self.assertEqual(bill.due_date, date(2026, 4, 6))
+        self.assertEqual(bill.total_amount, Decimal("3000.00"))
+        item = bill.items.get()
+        self.assertEqual(item.charge_type, BillItem.ChargeType.RENT)
+        self.assertEqual(item.amount, Decimal("3000.00"))
+        other_bill = Bill.objects.get(tenancy=other_tenancy)
+        self.assertEqual(other_bill.created_by, self.owner2)
+
+        call_command("generate_recurring_bills", stdout=StringIO())
+        self.assertEqual(
+            Bill.objects.filter(
+                tenancy=self.tenancy,
+                period_start=date(2026, 4, 1),
+                period_end=date(2026, 4, 30),
+            ).count(),
+            1,
+        )
+
+    @patch(
+        "dashboard.management.commands.generate_recurring_bills.timezone.localdate",
+        return_value=date(2026, 4, 20),
+    )
+    def test_recurring_billing_charges_full_rent_for_first_partial_month(
+        self, _today
+    ):
+        self.tenancy.start_date = date(2026, 4, 15)
+        self.tenancy.save()
+
+        call_command("generate_recurring_bills", stdout=StringIO())
+
+        bill = Bill.objects.get(tenancy=self.tenancy)
+        self.assertEqual(bill.period_start, date(2026, 4, 15))
+        self.assertEqual(bill.period_end, date(2026, 4, 30))
+        self.assertEqual(bill.due_date, date(2026, 4, 20))
+        self.assertEqual(bill.total_amount, Decimal("3000.00"))
+
+    @patch(
+        "dashboard.management.commands.generate_recurring_bills.timezone.localdate",
+        return_value=date(2026, 4, 10),
+    )
+    def test_recurring_billing_skips_ended_and_zero_rent_tenancies(
+        self, _today
+    ):
+        self.tenancy.monthly_rent = Decimal("0.00")
+        self.tenancy.save()
+        output = StringIO()
+        errors = StringIO()
+
+        call_command("generate_recurring_bills", stdout=output, stderr=errors)
+
+        self.assertFalse(Bill.objects.filter(tenancy=self.tenancy).exists())
+        self.assertIn("monthly rent must be greater than zero", errors.getvalue())
+
+        self.tenancy.monthly_rent = Decimal("3000.00")
+        self.tenancy.save()
+        self.tenancy.end_tenancy(date(2026, 4, 9))
+        call_command("generate_recurring_bills", stdout=StringIO())
+        self.assertFalse(Bill.objects.filter(tenancy=self.tenancy).exists())
+
+    @patch(
+        "dashboard.management.commands.generate_recurring_bills.timezone.localdate",
+        return_value=date(2026, 4, 10),
+    )
+    def test_recurring_billing_does_not_recreate_voided_period(self, _today):
+        voided_bill = Bill.objects.create(
+            tenancy=self.tenancy,
+            created_by=self.owner,
+            period_start=date(2026, 4, 1),
+            period_end=date(2026, 4, 30),
+            due_date=date(2026, 4, 6),
+        )
+        BillItem.objects.create(
+            bill=voided_bill,
+            charge_type=BillItem.ChargeType.RENT,
+            amount=Decimal("3000.00"),
+        )
+        voided_bill.void_bill()
+
+        call_command("generate_recurring_bills", stdout=StringIO())
+
+        self.assertEqual(
+            Bill.objects.filter(
+                tenancy=self.tenancy,
+                period_start=date(2026, 4, 1),
+                period_end=date(2026, 4, 30),
+            ).count(),
+            1,
+        )
+        self.assertEqual(voided_bill.items.count(), 1)
+
+    @patch(
+        "dashboard.management.commands.generate_recurring_bills.timezone.localdate",
+        return_value=date(2026, 4, 10),
+    )
+    def test_recurring_billing_skips_overlapping_manual_rent_bill(self, _today):
+        manual_bill = Bill.objects.create(
+            tenancy=self.tenancy,
+            created_by=self.owner,
+            period_start=date(2026, 4, 1),
+            period_end=date(2026, 4, 15),
+            due_date=date(2026, 4, 6),
+        )
+        BillItem.objects.create(
+            bill=manual_bill,
+            charge_type=BillItem.ChargeType.RENT,
+            amount=Decimal("1500.00"),
+        )
+
+        call_command("generate_recurring_bills", stdout=StringIO())
+
+        self.assertEqual(Bill.objects.filter(tenancy=self.tenancy).count(), 1)
 
     def test_payment_recording_and_status_transitions(self):
         """BR-030, BR-033, BR-035: Partial & Full payment updates bill status."""
