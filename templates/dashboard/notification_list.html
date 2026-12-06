@@ -18,6 +18,7 @@
                         <th>Room / Property</th>
                         <th>Due Date</th>
                         <th>Date Notified</th>
+                        <th>Channel</th>
                         <th>Status</th>
                         <th>Action</th>
                     </tr>
@@ -36,6 +37,7 @@
                             <td>Room {{ notif.bill.tenancy.room.room_number }} ({{ notif.bill.tenancy.room.house.name }})</td>
                             <td>{{ notif.bill.due_date }}</td>
                             <td>{{ notif.scheduled_at|date:"M d, Y" }}</td>
+                            <td>In-app</td>
                             <td>
                                 {% if notif.is_read %}
                                     <span style="color: #64748b; font-size: 0.85rem;">Read</span>
