@@ -1,8 +1,8 @@
 # PUYO
 
 PUYO is a Django application with student and owner accounts, role-specific
-dashboards, and private profile management. Public registration creates student
-accounts; owner accounts should be assigned by an administrator.
+dashboards, and private profile management. Students and boarding house owners
+can register through separate public signup forms.
 
 ## Setup
 
@@ -72,7 +72,7 @@ skipped and reported. The command does not backfill past months or add utility
 charges.
 
 Create an administrator with `python manage.py createsuperuser`. Use the Django
-admin site to assign the `Owner` role to an owner account.
+admin site for site administration and account management.
 
 ## Tests
 

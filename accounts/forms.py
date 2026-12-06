@@ -21,6 +21,40 @@ class CustomUserCreationForm(UserCreationForm):
         return email
 
 
+class OwnerCreationForm(CustomUserCreationForm):
+    first_name = forms.CharField(max_length=150, required=True)
+    last_name = forms.CharField(max_length=150, required=True)
+    contact_number = forms.CharField(max_length=20, required=True)
+
+    class Meta(CustomUserCreationForm.Meta):
+        fields = (
+            "username",
+            "first_name",
+            "last_name",
+            "email",
+            "contact_number",
+        )
+
+    def clean(self):
+        cleaned_data = super().clean()
+        first_name = cleaned_data.get("first_name", "")
+        last_name = cleaned_data.get("last_name", "")
+        if len(f"{first_name} {last_name}".strip()) > 100:
+            self.add_error(
+                "last_name",
+                "The combined owner name cannot exceed 100 characters.",
+            )
+        return cleaned_data
+
+    def save(self, commit=True):
+        user = super().save(commit=False)
+        user.role = CustomUser.Role.OWNER
+        if commit:
+            user.save()
+            self.save_m2m()
+        return user
+
+
 class UserProfileForm(forms.ModelForm):
     email = forms.EmailField(required=True)
     contact_number = forms.CharField(max_length=20, required=False)
