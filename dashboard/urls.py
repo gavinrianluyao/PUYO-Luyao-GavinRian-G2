@@ -29,6 +29,7 @@ from .views import (
     RoomUpdateView,
     StudentBillDetailView,
     StudentBillListView,
+    StudentBillStatementDownloadView,
     TenancyDeleteView,
     TenancyUpdateView,
 )
@@ -132,6 +133,11 @@ urlpatterns = [
     ),
     # Student Billing Views
     path("my-bills/", StudentBillListView.as_view(), name="student_bill_list"),
+    path(
+        "my-bills/<int:pk>/statement.pdf",
+        StudentBillStatementDownloadView.as_view(),
+        name="student_bill_statement",
+    ),
     path(
         "my-bills/<int:pk>/",
         StudentBillDetailView.as_view(),

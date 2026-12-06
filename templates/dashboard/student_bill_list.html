@@ -59,7 +59,10 @@
                                 <td>₱{{ bill.history_total_paid|floatformat:2 }}</td>
                                 <td>₱{{ bill.history_balance|floatformat:2 }}</td>
                                 <td><span class="badge badge-{{ bill.status|lower }}">{{ bill.get_status_display }}</span></td>
-                                <td><a class="button button-secondary" style="padding: 0.25rem 0.5rem; font-size: 0.75rem;" href="{% url 'student_bill_detail' bill.pk %}">View Details</a></td>
+                                <td>
+                                    <a class="button button-secondary" style="padding: 0.25rem 0.5rem; font-size: 0.75rem;" href="{% url 'student_bill_detail' bill.pk %}">View Details</a>
+                                    <a class="button button-secondary" style="padding: 0.25rem 0.5rem; font-size: 0.75rem;" href="{% url 'student_bill_statement' bill.pk %}">Download PDF</a>
+                                </td>
                             </tr>
                         {% endfor %}
                     </tbody>

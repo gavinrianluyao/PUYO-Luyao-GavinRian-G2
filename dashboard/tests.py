@@ -1183,6 +1183,13 @@ class BillingTests(TestCase):
         self.assertContains(response, "Payment Status")
         self.assertContains(response, "Amount Due")
         self.assertContains(response, "₱0.00")
+        response = self.client.get(reverse("student_bill_list"))
+        statement_row = next(
+            listed_bill
+            for listed_bill in response.context["bills"]
+            if listed_bill.pk == bill.pk
+        )
+        self.assertEqual(statement_row.history_balance, Decimal("0.00"))
         # Cannot record payment on Void bill
         with self.assertRaises(ValidationError):
             p = Payment(
@@ -1409,6 +1416,26 @@ class BillingTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Historical partial payment")
         self.assertContains(response, "₱1000.00")
+        self.assertContains(
+            response,
+            reverse("student_bill_statement", kwargs={"pk": historical_bill.pk}),
+        )
+
+        statement_response = self.client.get(
+            reverse("student_bill_statement", kwargs={"pk": historical_bill.pk})
+        )
+        self.assertEqual(statement_response.status_code, 200)
+        self.assertEqual(statement_response["Content-Type"], "application/pdf")
+        self.assertIn(
+            f'attachment; filename="puyo-bill-statement-{historical_bill.pk}.pdf"',
+            statement_response["Content-Disposition"],
+        )
+        self.assertTrue(statement_response.content.startswith(b"%PDF-"))
+        self.assertGreater(len(statement_response.content), 1000)
+        self.assertEqual(
+            statement_response["Cache-Control"],
+            "private, no-store",
+        )
 
         response = self.client.get(
             reverse("student_bill_detail", kwargs={"pk": settled_bill.pk})
@@ -1419,6 +1446,10 @@ class BillingTests(TestCase):
 
         response = self.client.get(
             reverse("student_bill_detail", kwargs={"pk": other_bill.pk})
+        )
+        self.assertEqual(response.status_code, 404)
+        response = self.client.get(
+            reverse("student_bill_statement", kwargs={"pk": other_bill.pk})
         )
         self.assertEqual(response.status_code, 404)
 
@@ -1504,6 +1535,7 @@ class BillingTests(TestCase):
         for url in (
             reverse("student_bill_list"),
             reverse("student_bill_detail", kwargs={"pk": bill.pk}),
+            reverse("student_bill_statement", kwargs={"pk": bill.pk}),
             reverse("notification_list"),
         ):
             response = self.client.get(url)
