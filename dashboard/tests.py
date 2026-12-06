@@ -1142,6 +1142,47 @@ class BillingTests(TestCase):
         # Cannot edit fully paid bill (BR-028)
         self.assertFalse(bill.can_edit)
 
+    def test_payment_is_bound_to_bill_and_its_owner(self):
+        bill, _ = self.create_bill_with_item()
+        payment = Payment.objects.create(
+            bill=bill,
+            recorded_by=self.owner,
+            amount_paid=Decimal("500.00"),
+            payment_date=date.today(),
+            method=Payment.Method.CASH,
+        )
+
+        with self.assertRaises(ValidationError):
+            Payment(
+                bill=bill,
+                recorded_by=self.owner2,
+                amount_paid=Decimal("500.00"),
+                payment_date=date.today(),
+                method=Payment.Method.CASH,
+            ).save()
+
+        next_period = bill.period_end + timedelta(days=1)
+        other_bill = Bill.objects.create(
+            tenancy=self.tenancy,
+            created_by=self.owner,
+            period_start=next_period,
+            period_end=next_period + timedelta(days=30),
+            due_date=next_period + timedelta(days=4),
+        )
+        BillItem.objects.create(
+            bill=other_bill,
+            charge_type=BillItem.ChargeType.RENT,
+            amount=Decimal("3000.00"),
+        )
+        payment.bill = other_bill
+        with self.assertRaises(ValidationError):
+            payment.save()
+
+        payment.refresh_from_db()
+        self.assertEqual(payment.bill_id, bill.pk)
+        self.assertEqual(bill.payments.count(), 1)
+        self.assertEqual(other_bill.payments.count(), 0)
+
     def test_void_bill_retains_record(self):
         """BR-029: Bills are marked Void rather than deleted."""
         bill = Bill.objects.create(
@@ -1291,6 +1332,9 @@ class BillingTests(TestCase):
         self.assertContains(response, "Payment of ₱3500.00 recorded")
         bill.refresh_from_db()
         self.assertEqual(bill.status, Bill.Status.PAID)
+        payment = Payment.objects.get(bill=bill)
+        self.assertEqual(payment.amount_paid, Decimal("3500.00"))
+        self.assertEqual(payment.recorded_by, self.owner)
 
         # Owner details expose the SDD-required statement fields.
         self.client.force_login(self.owner_user)
@@ -1904,6 +1948,23 @@ class BillingTests(TestCase):
         self.assertEqual(payment_response.status_code, 404)
         self.assertTrue(BillItem.objects.filter(pk=item.pk).exists())
         self.assertTrue(Payment.objects.filter(pk=payment.pk).exists())
+
+    def test_other_owner_cannot_record_payment_for_another_owners_bill(self):
+        bill, _ = self.create_bill_with_item()
+        self.client.force_login(self.owner_user2)
+
+        response = self.client.post(
+            reverse("payment_add", kwargs={"pk": bill.pk}),
+            {
+                "amount_paid": "500.00",
+                "payment_date": date.today().isoformat(),
+                "method": Payment.Method.CASH,
+                "remarks": "Cross-owner payment attempt",
+            },
+        )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertFalse(Payment.objects.filter(bill=bill).exists())
 
     @override_settings(DEBUG=False, ALLOWED_HOSTS=["testserver"])
     def test_custom_404_page_is_rendered(self):
