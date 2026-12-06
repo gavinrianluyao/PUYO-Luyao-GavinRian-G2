@@ -1,1 +1,1 @@
-"""Payment reminder management command package."""
+"""Dashboard management commands."""
