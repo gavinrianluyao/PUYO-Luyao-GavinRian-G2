@@ -726,6 +726,27 @@ class Notification(models.Model):
     def __str__(self):
         return f"{self.get_type_display()} for {self.student}: {self.message}"
 
+    def clean(self):
+        super().clean()
+        if self.student_id and self.bill_id:
+            bill_student_id = self.bill.tenancy.student_id
+            if bill_student_id != self.student_id:
+                raise ValidationError(
+                    {
+                        "student": (
+                            "Payment reminders must be addressed to the student "
+                            "on the bill."
+                        )
+                    }
+                )
+
+    def save(self, *args, **kwargs):
+        self.full_clean(validate_unique=False, validate_constraints=False)
+        super().save(*args, **kwargs)
+
+
+PAYMENT_REMINDER_LEAD_DAYS = 3
+
 
 def check_and_create_bill_reminders(bill):
     """
@@ -737,29 +758,54 @@ def check_and_create_bill_reminders(bill):
     if bill.status in [Bill.Status.PAID, Bill.Status.VOID]:
         return
 
-    today = timezone.now().date()
+    now = timezone.now()
+    today = now.date()
     student = bill.tenancy.student
 
     # Upcoming reminder: within 3 days of due date
-    if today <= bill.due_date and (bill.due_date - today).days <= 3:
-        Notification.objects.get_or_create(
+    days_until_due = (bill.due_date - today).days
+    if 0 <= days_until_due <= PAYMENT_REMINDER_LEAD_DAYS:
+        message = (
+            f"Reminder: Your bill for {bill.tenancy.room} of "
+            f"₱{bill.balance_remaining} is due on {bill.due_date}."
+        )
+        notification, created = Notification.objects.get_or_create(
             bill=bill,
             type=Notification.Type.UPCOMING,
             defaults={
                 "student": student,
-                "message": f"Reminder: Your bill for {bill.tenancy.room} of ₱{bill.balance_remaining} is due on {bill.due_date}.",
-                "scheduled_at": timezone.now(),
+                "message": message,
+                "scheduled_at": now,
             },
         )
+        if (
+            not created
+            and not notification.is_read
+            and notification.message != message
+        ):
+            notification.message = message
+            notification.save(update_fields=["message"])
 
     # Overdue reminder: past due date and not fully paid
     if today > bill.due_date and bill.balance_remaining > 0:
-        Notification.objects.get_or_create(
+        message = (
+            f"URGENT: Your bill for {bill.tenancy.room} of "
+            f"₱{bill.balance_remaining} was due on {bill.due_date} "
+            "and is now overdue."
+        )
+        notification, created = Notification.objects.get_or_create(
             bill=bill,
             type=Notification.Type.OVERDUE,
             defaults={
                 "student": student,
-                "message": f"URGENT: Your bill for {bill.tenancy.room} of ₱{bill.balance_remaining} was due on {bill.due_date} and is now overdue.",
-                "scheduled_at": timezone.now(),
+                "message": message,
+                "scheduled_at": now,
             },
         )
+        if (
+            not created
+            and not notification.is_read
+            and notification.message != message
+        ):
+            notification.message = message
+            notification.save(update_fields=["message"])

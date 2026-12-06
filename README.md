@@ -41,6 +41,18 @@ python manage.py migrate
 python manage.py runserver
 ```
 
+## Payment reminders
+
+In-app reminders work by default. To create reminders independently of page
+visits, schedule this command to run once daily:
+
+```powershell
+python manage.py process_payment_reminders
+```
+
+Payment reminders are in-app only. No email or SMS credentials or providers
+are required.
+
 Create an administrator with `python manage.py createsuperuser`. Use the Django
 admin site to assign the `Owner` role to an owner account.
 

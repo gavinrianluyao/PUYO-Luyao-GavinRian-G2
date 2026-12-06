@@ -1234,7 +1234,11 @@ class NotificationListView(StudentRequiredMixin, TemplateView):
         if student:
             notifications = (
                 Notification.objects.filter(student=student)
-                .select_related("bill", "bill__tenancy__room")
+                .select_related(
+                    "bill",
+                    "bill__tenancy__room",
+                    "bill__tenancy__room__house",
+                )
                 .order_by("-scheduled_at")
             )
         else:
