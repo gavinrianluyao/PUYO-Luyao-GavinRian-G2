@@ -2,10 +2,13 @@ from datetime import date, timedelta
 from decimal import Decimal
 from unittest.mock import patch
 from django.core.exceptions import ValidationError
+from django.core import mail
+from django.core.management import call_command
 from django.db import IntegrityError, transaction
 from django.db.models.deletion import ProtectedError
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from accounts.models import CustomUser, Owner, Student
 from dashboard.forms import TenancyUpdateForm
@@ -1244,7 +1247,7 @@ class BillingTests(TestCase):
 
     def test_payment_reminders_and_notifications(self):
         """BR-039, BR-040, BR-041, BR-042: Upcoming and overdue notifications."""
-        past_due = date.today() - timedelta(days=2)
+        past_due = timezone.localdate() - timedelta(days=2)
         overdue_bill = Bill.objects.create(
             tenancy=self.tenancy,
             created_by=self.owner,
@@ -1267,6 +1270,11 @@ class BillingTests(TestCase):
         ).first()
         self.assertIsNotNone(notif)
         self.assertFalse(notif.is_read)
+        check_and_create_bill_reminders(overdue_bill)
+        self.assertEqual(
+            Notification.objects.filter(bill=overdue_bill).count(),
+            1,
+        )
 
         # Student marks as read (BR-042)
         self.client.force_login(self.student_user)
@@ -1275,8 +1283,149 @@ class BillingTests(TestCase):
             follow=True,
         )
         self.assertContains(response, "Reminder marked as read.")
+        self.assertContains(response, "In-app")
         notif.refresh_from_db()
         self.assertTrue(notif.is_read)
+
+    def test_upcoming_reminder_is_idempotent_and_refreshes_unread_balance(self):
+        today = timezone.localdate()
+        bill = Bill.objects.create(
+            tenancy=self.tenancy,
+            created_by=self.owner,
+            period_start=today,
+            period_end=today + timedelta(days=30),
+            due_date=today + timedelta(days=3),
+        )
+        BillItem.objects.create(
+            bill=bill,
+            charge_type=BillItem.ChargeType.RENT,
+            amount=Decimal("3000.00"),
+        )
+
+        check_and_create_bill_reminders(bill)
+        reminder = Notification.objects.get(
+            bill=bill,
+            type=Notification.Type.UPCOMING,
+        )
+        self.assertEqual(reminder.student, self.student)
+        self.assertIn("₱3000.00", reminder.message)
+
+        Payment.objects.create(
+            bill=bill,
+            recorded_by=self.owner,
+            amount_paid=Decimal("500.00"),
+            payment_date=today,
+            method=Payment.Method.CASH,
+        )
+        check_and_create_bill_reminders(bill)
+        reminder.refresh_from_db()
+        self.assertIn("₱2500.00", reminder.message)
+        self.assertEqual(Notification.objects.filter(bill=bill).count(), 1)
+
+    def test_paid_and_void_bills_do_not_create_payment_reminders(self):
+        today = timezone.localdate()
+        paid_bill, _ = self.create_bill_with_item(
+            period_start=today + timedelta(days=30)
+        )
+        Payment.objects.create(
+            bill=paid_bill,
+            recorded_by=self.owner,
+            amount_paid=Decimal("3000.00"),
+            payment_date=today,
+            method=Payment.Method.CASH,
+        )
+        check_and_create_bill_reminders(paid_bill)
+
+        void_bill, _ = self.create_bill_with_item(
+            period_start=today + timedelta(days=60)
+        )
+        void_bill.void_bill()
+        check_and_create_bill_reminders(void_bill)
+
+        self.assertFalse(Notification.objects.filter(bill=paid_bill).exists())
+        self.assertFalse(Notification.objects.filter(bill=void_bill).exists())
+
+    def test_reminder_recipient_must_match_bill_and_other_students_cannot_read_it(self):
+        bill, _ = self.create_bill_with_item()
+        other_user = CustomUser.objects.create_user(
+            username="otherreminderstudent",
+            email="otherreminderstudent@example.com",
+            password="StudentPass123!",
+            role=CustomUser.Role.STUDENT,
+        )
+        other_student = Student.objects.get(user=other_user)
+
+        with self.assertRaises(ValidationError):
+            Notification.objects.create(
+                student=other_student,
+                bill=bill,
+                type=Notification.Type.OVERDUE,
+                message="Wrong-recipient reminder.",
+            )
+
+        other_room = Room.objects.create(
+            house=self.house,
+            room_number="103",
+            capacity=1,
+            monthly_rate=Decimal("3000.00"),
+        )
+        other_tenancy = Tenancy.objects.create(
+            student=other_student,
+            room=other_room,
+            start_date=date.today(),
+            monthly_rent=Decimal("3000.00"),
+        )
+        other_bill = Bill.objects.create(
+            tenancy=other_tenancy,
+            created_by=self.owner,
+            period_start=date.today() + timedelta(days=60),
+            period_end=date.today() + timedelta(days=90),
+            due_date=date.today() + timedelta(days=64),
+            total_amount=Decimal("3000.00"),
+        )
+        reminder = Notification.objects.create(
+            student=other_student,
+            bill=other_bill,
+            type=Notification.Type.UPCOMING,
+            message="Private reminder.",
+        )
+
+        self.client.force_login(self.student_user)
+        response = self.client.post(
+            reverse("notification_read", kwargs={"pk": reminder.pk})
+        )
+        self.assertEqual(response.status_code, 404)
+        reminder.refresh_from_db()
+        self.assertFalse(reminder.is_read)
+
+    @override_settings(
+        EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+    )
+    def test_reminder_command_creates_in_app_reminders_only(self):
+        mail.get_connection()
+        mail.outbox.clear()
+        today = timezone.localdate()
+        bill = Bill.objects.create(
+            tenancy=self.tenancy,
+            created_by=self.owner,
+            period_start=today,
+            period_end=today + timedelta(days=30),
+            due_date=today + timedelta(days=3),
+        )
+        BillItem.objects.create(
+            bill=bill,
+            charge_type=BillItem.ChargeType.RENT,
+            amount=Decimal("3000.00"),
+        )
+
+        call_command("process_payment_reminders")
+
+        reminder = Notification.objects.get(
+            bill=bill,
+            type=Notification.Type.UPCOMING,
+        )
+        self.assertIsNone(reminder.sent_at)
+        self.assertEqual(mail.outbox, [])
 
     def test_full_owner_and_student_billing_web_flow(self):
         """Full end-to-end CRUD flow through the UI."""
