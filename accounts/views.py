@@ -3,7 +3,7 @@ from django.urls import reverse_lazy
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib.messages.views import SuccessMessageMixin
 from django.views.generic import CreateView, DetailView, UpdateView
-from .forms import CustomUserCreationForm, UserProfileForm
+from .forms import CustomUserCreationForm, OwnerCreationForm, UserProfileForm
 from .models import CustomUser
 
 # Create your views here.
@@ -14,6 +14,13 @@ class SignUpView(SuccessMessageMixin, CreateView):
     success_url = reverse_lazy('login')
     template_name = 'registration/signup.html'
     success_message = "Your account has been created. You can now log in."
+
+
+class OwnerSignUpView(SuccessMessageMixin, CreateView):
+    form_class = OwnerCreationForm
+    success_url = reverse_lazy("login")
+    template_name = "registration/owner_signup.html"
+    success_message = "Your owner account has been created. You can now log in."
 
 
 class ProfileView(LoginRequiredMixin, DetailView):
