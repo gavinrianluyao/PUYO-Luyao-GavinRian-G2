@@ -53,3 +53,47 @@ class SignUpViewTests(TestCase):
         owner = Owner.objects.get(user=user)
         self.assertEqual(owner.full_name, "Avery Owner")
         self.assertEqual(owner.contact_no, "09171234567")
+
+    def test_profile_update_syncs_student_and_owner_profiles(self):
+        student_user = CustomUser.objects.create_user(
+            username="syncstudent",
+            email="syncstudent@example.com",
+            password="PuyoStrongPass!2468",
+            role=CustomUser.Role.STUDENT,
+        )
+        self.client.force_login(student_user)
+        response = self.client.post(
+            reverse("profile_edit"),
+            {
+                "first_name": "Maya",
+                "last_name": "Santos",
+                "email": "syncstudent@example.com",
+                "contact_number": "09181112222",
+            },
+            follow=True,
+        )
+        self.assertContains(response, "Your profile has been updated.")
+        student_profile = Student.objects.get(user=student_user)
+        self.assertEqual(student_profile.full_name, "Maya Santos")
+        self.assertEqual(student_profile.contact_no, "09181112222")
+
+        owner_user = CustomUser.objects.create_user(
+            username="syncowner",
+            email="syncowner@example.com",
+            password="PuyoStrongPass!2468",
+            role=CustomUser.Role.OWNER,
+        )
+        self.client.force_login(owner_user)
+        self.client.post(
+            reverse("profile_edit"),
+            {
+                "first_name": "Carlos",
+                "last_name": "Reyes",
+                "email": "syncowner@example.com",
+                "contact_number": "09193334444",
+            },
+            follow=True,
+        )
+        owner_profile = Owner.objects.get(user=owner_user)
+        self.assertEqual(owner_profile.full_name, "Carlos Reyes")
+        self.assertEqual(owner_profile.contact_no, "09193334444")
