@@ -53,7 +53,7 @@ class SignUpViewTests(TestCase):
         owner = Owner.objects.get(user=user)
         self.assertEqual(owner.full_name, "Avery Owner")
         self.assertEqual(owner.contact_no, "09171234567")
-
+ 
     def test_profile_update_syncs_student_and_owner_profiles(self):
         student_user = CustomUser.objects.create_user(
             username="syncstudent",
