@@ -1,7 +1,7 @@
 from django import forms
 from django.core.exceptions import ValidationError
 from django.contrib.auth.forms import UserCreationForm
-from .models import CustomUser
+from .models import CustomUser, Owner, Student
 
 
 class CustomUserCreationForm(UserCreationForm):
@@ -73,3 +73,26 @@ class UserProfileForm(forms.ModelForm):
         ).exists():
             raise ValidationError("An account with this email already exists.")
         return email
+
+    def save(self, commit=True):
+        user = super().save(commit=commit)
+        if commit:
+            full_name = (user.get_full_name() or user.username)[:100]
+            contact_no = (user.contact_number or "")[:20]
+            if user.role == CustomUser.Role.OWNER:
+                Owner.objects.update_or_create(
+                    user=user,
+                    defaults={
+                        "full_name": full_name,
+                        "contact_no": contact_no,
+                    },
+                )
+            elif user.role == CustomUser.Role.STUDENT:
+                Student.objects.update_or_create(
+                    user=user,
+                    defaults={
+                        "full_name": full_name,
+                        "contact_no": contact_no,
+                    },
+                )
+        return user

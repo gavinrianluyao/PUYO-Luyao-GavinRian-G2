@@ -229,10 +229,15 @@ class TenancyUpdateForm(forms.ModelForm):
         cleaned_data = super().clean()
         start_date = cleaned_data.get("start_date")
         end_date = cleaned_data.get("end_date")
+        status = cleaned_data.get("status")
         # BR-019: End date cannot be earlier than start date
         if end_date and start_date and end_date < start_date:
             self.add_error(
                 "end_date", "The end date cannot be earlier than the start date."
+            )
+        if status == Tenancy.Status.ENDED and not end_date:
+            self.add_error(
+                "end_date", "An end date is required when ending a tenancy."
             )
         return cleaned_data
 
@@ -240,10 +245,26 @@ class TenancyUpdateForm(forms.ModelForm):
 class EndTenancyForm(forms.Form):
     end_date = forms.DateField(
         widget=forms.DateInput(attrs={"type": "date"}),
-        initial=timezone.now,
+        initial=timezone.localdate,
         required=True,
         help_text="Date the tenancy ended.",
     )
+
+    def __init__(self, *args, tenancy=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.tenancy = tenancy
+
+    def clean_end_date(self):
+        end_date = self.cleaned_data["end_date"]
+        if (
+            self.tenancy is not None
+            and self.tenancy.start_date
+            and end_date < self.tenancy.start_date
+        ):
+            raise ValidationError(
+                "The end date of a tenancy cannot be earlier than its start date (BR-019)."
+            )
+        return end_date
 
 
 
@@ -399,7 +420,12 @@ class PaymentForm(forms.ModelForm):
     )
     payment_date = forms.DateField(
         widget=forms.DateInput(attrs={"type": "date"}),
-        initial=timezone.now,
+        initial=timezone.localdate,
+    )
+    idempotency_key = forms.CharField(
+        required=False,
+        max_length=64,
+        widget=forms.HiddenInput(),
     )
 
     class Meta:
@@ -411,6 +437,10 @@ class PaymentForm(forms.ModelForm):
         self.bill = bill
         if bill and "amount_paid" not in self.data and not self.is_bound:
             self.fields["amount_paid"].initial = bill.balance_remaining
+
+    def clean_idempotency_key(self):
+        key = (self.cleaned_data.get("idempotency_key") or "").strip()
+        return key or None
 
     def clean_amount_paid(self):
         amount = self.cleaned_data.get("amount_paid")
