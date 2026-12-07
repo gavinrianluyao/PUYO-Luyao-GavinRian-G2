@@ -1,13 +1,14 @@
 from datetime import timedelta
 from decimal import Decimal
 from io import BytesIO
+import uuid
 from xml.sax.saxutils import escape
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 from django.contrib.messages.views import SuccessMessageMixin
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Case, Count, DecimalField, F, Q, Sum, Value, When
 from django.db.models.functions import Coalesce
 from django.http import HttpResponse
@@ -143,8 +144,7 @@ class DashboardView(LoginRequiredMixin, TemplateView):
 
             # Update statuses
             for b in bills:
-                b.update_status(save=True)
-                check_and_create_bill_reminders(b)
+                refresh_bill_status(b)
 
             context["houses"] = houses
             context["rooms"] = rooms
@@ -190,12 +190,18 @@ class DashboardView(LoginRequiredMixin, TemplateView):
             )
 
             # Check student bills and reminders
-            student_bills = Bill.objects.filter(
-                tenancy__student=student
-            ).order_by("-due_date")
+            student_bills = (
+                Bill.objects.filter(tenancy__student=student)
+                .select_related(
+                    "tenancy__student",
+                    "tenancy__room",
+                    "tenancy__room__house",
+                )
+                .prefetch_related("payments")
+                .order_by("-due_date")
+            )
             for b in student_bills:
-                b.update_status(save=True)
-                check_and_create_bill_reminders(b)
+                refresh_bill_status(b)
 
             unread_notifications = Notification.objects.filter(
                 student=student, is_read=False
@@ -606,7 +612,12 @@ class EndTenancyView(OwnerRequiredMixin, View):
 
     def get(self, request, pk):
         tenancy = self.get_tenancy(pk)
-        form = EndTenancyForm(initial={"end_date": timezone.now().date()})
+        if tenancy.status == Tenancy.Status.ENDED:
+            messages.info(request, "This tenancy has already ended.")
+            return redirect("admin_panel")
+        form = EndTenancyForm(
+            tenancy=tenancy, initial={"end_date": timezone.localdate()}
+        )
         return render(
             request,
             self.template_name,
@@ -615,7 +626,10 @@ class EndTenancyView(OwnerRequiredMixin, View):
 
     def post(self, request, pk):
         tenancy = self.get_tenancy(pk)
-        form = EndTenancyForm(request.POST)
+        if tenancy.status == Tenancy.Status.ENDED:
+            messages.info(request, "This tenancy has already ended.")
+            return redirect("admin_panel")
+        form = EndTenancyForm(request.POST, tenancy=tenancy)
         if form.is_valid():
             end_date = form.cleaned_data["end_date"]
             tenancy.end_tenancy(end_date=end_date)
@@ -654,8 +668,7 @@ class BillListView(OwnerRequiredMixin, TemplateView):
         )
 
         for bill in bills:
-            bill.update_status(save=True)
-            check_and_create_bill_reminders(bill)
+            refresh_bill_status(bill)
 
         status_filter = self.request.GET.get("status")
         if status_filter and status_filter in Bill.Status.values:
@@ -755,7 +768,10 @@ class BillDetailView(OwnerRequiredMixin, DetailView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["item_form"] = BillItemForm()
-        context["payment_form"] = PaymentForm(bill=self.object)
+        context["payment_form"] = PaymentForm(
+            bill=self.object,
+            initial={"idempotency_key": uuid.uuid4().hex},
+        )
         return context
 
 
@@ -785,6 +801,11 @@ class BillUpdateView(OwnerRequiredMixin, SuccessMessageMixin, UpdateView):
             )
             return redirect("bill_detail", pk=bill.pk)
         return super().dispatch(request, *args, **kwargs)
+
+    def form_valid(self, form):
+        response = super().form_valid(form)
+        refresh_bill_status(self.object)
+        return response
 
     def get_success_url(self):
         return reverse_lazy("bill_detail", kwargs={"pk": self.object.pk})
@@ -880,13 +901,21 @@ class BillItemDeleteView(OwnerRequiredMixin, View):
 
 
 class PaymentCreateView(OwnerRequiredMixin, View):
+    @transaction.atomic
     def post(self, request, pk):
         bill = get_object_or_404(
-            Bill.objects.filter(
+            Bill.objects.select_for_update().filter(
                 tenancy__room__house__owner=self.get_owner_profile()
             ),
             pk=pk,
         )
+        raw_key = (request.POST.get("idempotency_key") or "").strip()
+        if raw_key and Payment.objects.filter(idempotency_key=raw_key).exists():
+            messages.info(
+                request, "This payment submission was already processed."
+            )
+            return redirect("bill_detail", pk=bill.pk)
+
         if bill.status == Bill.Status.VOID:
             messages.error(request, "Cannot record payments on a Void bill.")
             return redirect("bill_detail", pk=bill.pk)
@@ -900,8 +929,14 @@ class PaymentCreateView(OwnerRequiredMixin, View):
             payment = form.save(commit=False)
             payment.bill = bill
             payment.recorded_by = self.get_owner_profile()
+            payment.idempotency_key = form.cleaned_data.get("idempotency_key")
             try:
                 payment.save()  # Auto updates bill status (BR-035)
+            except IntegrityError:
+                messages.info(
+                    request, "This payment submission was already processed."
+                )
+                return redirect("bill_detail", pk=bill.pk)
             except ValidationError as error:
                 for message in error.messages:
                     messages.error(request, message)
@@ -965,7 +1000,7 @@ class StudentBillListView(StudentRequiredMixin, ListView):
 
         payment_total = Coalesce(
             Sum("payments__amount_paid"),
-            Value(0),
+            Value(Decimal("0.00")),
             output_field=DecimalField(max_digits=10, decimal_places=2),
         )
         return (
@@ -1006,7 +1041,7 @@ class StudentBillListView(StudentRequiredMixin, ListView):
         settled_statuses = {Bill.Status.PAID, Bill.Status.VOID}
         payment_total = Coalesce(
             Sum("payments__amount_paid"),
-            Value(0),
+            Value(Decimal("0.00")),
             output_field=DecimalField(max_digits=10, decimal_places=2),
         )
         for row in (
