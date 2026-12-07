@@ -2347,3 +2347,107 @@ class BillingTests(TestCase):
         self.assertNotContains(
             response, "sensitive exception detail", status_code=500
         )
+
+    def test_repeated_payment_post_with_same_idempotency_key_is_ignored(self):
+        """ISS-05: Repeated partial payment submission with same key creates only one payment."""
+        bill, _ = self.create_bill_with_item()
+        self.client.force_login(self.owner_user)
+
+        detail_response = self.client.get(
+            reverse("bill_detail", kwargs={"pk": bill.pk})
+        )
+        idempotency_key = detail_response.context["payment_form"].initial[
+            "idempotency_key"
+        ]
+        payload = {
+            "amount_paid": "1000.00",
+            "payment_date": date.today().isoformat(),
+            "method": Payment.Method.CASH,
+            "remarks": "First partial payment",
+            "idempotency_key": idempotency_key,
+        }
+
+        first_response = self.client.post(
+            reverse("payment_add", kwargs={"pk": bill.pk}),
+            payload,
+            follow=True,
+        )
+        second_response = self.client.post(
+            reverse("payment_add", kwargs={"pk": bill.pk}),
+            payload,
+            follow=True,
+        )
+
+        self.assertContains(first_response, "Payment of ₱1000.00 recorded")
+        self.assertContains(
+            second_response, "This payment submission was already processed."
+        )
+        self.assertEqual(bill.payments.count(), 1)
+        bill.refresh_from_db()
+        self.assertEqual(bill.balance_remaining, Decimal("2000.00"))
+
+    def test_bill_update_extending_due_date_refreshes_overdue_status(self):
+        past_due = timezone.localdate() - timedelta(days=2)
+        bill = Bill.objects.create(
+            tenancy=self.tenancy,
+            created_by=self.owner,
+            period_start=past_due - timedelta(days=30),
+            period_end=past_due,
+            due_date=past_due,
+        )
+        BillItem.objects.create(
+            bill=bill,
+            charge_type=BillItem.ChargeType.RENT,
+            amount=Decimal("3000.00"),
+        )
+        bill.refresh_from_db()
+        self.assertEqual(bill.status, Bill.Status.OVERDUE)
+
+        future_due = timezone.localdate() + timedelta(days=10)
+        self.client.force_login(self.owner_user)
+        response = self.client.post(
+            reverse("bill_edit", kwargs={"pk": bill.pk}),
+            {
+                "period_start": bill.period_start.isoformat(),
+                "period_end": bill.period_end.isoformat(),
+                "due_date": future_due.isoformat(),
+            },
+            follow=True,
+        )
+        self.assertContains(response, "Bill updated successfully.")
+        bill.refresh_from_db()
+        self.assertEqual(bill.status, Bill.Status.UNPAID)
+
+    def test_end_tenancy_rejects_end_date_before_start_date(self):
+        self.client.force_login(self.owner_user)
+        response = self.client.post(
+            reverse("tenancy_end", kwargs={"pk": self.tenancy.pk}),
+            {"end_date": (self.tenancy.start_date - timedelta(days=1)).isoformat()},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(
+            response,
+            "The end date of a tenancy cannot be earlier than its start date",
+        )
+        self.tenancy.refresh_from_db()
+        self.assertEqual(self.tenancy.status, Tenancy.Status.ACTIVE)
+
+    def test_student_navbar_shows_unread_notifications_on_subpages(self):
+        today = timezone.localdate()
+        bill = Bill.objects.create(
+            tenancy=self.tenancy,
+            created_by=self.owner,
+            period_start=today,
+            period_end=today + timedelta(days=30),
+            due_date=today + timedelta(days=2),
+        )
+        BillItem.objects.create(
+            bill=bill,
+            charge_type=BillItem.ChargeType.RENT,
+            amount=Decimal("3000.00"),
+        )
+        check_and_create_bill_reminders(bill)
+
+        self.client.force_login(self.student_user)
+        response = self.client.get(reverse("student_bill_list"))
+        self.assertContains(response, 'class="badge-unread">1</span>')

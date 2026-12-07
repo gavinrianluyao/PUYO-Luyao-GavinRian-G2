@@ -402,7 +402,7 @@ class Bill(models.Model):
         if self.status == self.Status.VOID:
             return
 
-        today = timezone.now().date()
+        today = timezone.localdate()
         total_paid = self.total_payments
 
         if self.total_amount > 0 and total_paid >= self.total_amount:
@@ -593,6 +593,9 @@ class Payment(models.Model):
         choices=Method.choices,
     )
     remarks = models.CharField(max_length=255, blank=True, null=True)
+    idempotency_key = models.CharField(
+        max_length=64, unique=True, null=True, blank=True
+    )
     recorded_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
