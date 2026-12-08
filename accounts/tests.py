@@ -1,7 +1,45 @@
+from django.core.exceptions import ValidationError
 from django.test import TestCase
 from django.urls import reverse
 
 from .models import CustomUser, Owner, Student
+
+
+class ProfileRoleConsistencyTests(TestCase):
+    def test_account_role_cannot_be_changed_after_registration(self):
+        user = CustomUser.objects.create_user(
+            username="student",
+            email="student@example.com",
+            password="PuyoStrongPass!2468",
+        )
+        student_profile = Student.objects.get(user=user)
+        user.role = CustomUser.Role.OWNER
+
+        with self.assertRaises(ValidationError) as error:
+            user.save()
+
+        self.assertIn("role", error.exception.message_dict)
+        user.refresh_from_db()
+        self.assertEqual(user.role, CustomUser.Role.STUDENT)
+        self.assertTrue(Student.objects.filter(pk=student_profile.pk).exists())
+        self.assertFalse(Owner.objects.filter(user=user).exists())
+
+    def test_save_rejects_accounts_with_conflicting_profiles(self):
+        user = CustomUser.objects.create_user(
+            username="conflicted",
+            email="conflicted@example.com",
+            password="PuyoStrongPass!2468",
+        )
+        Owner.objects.create(user=user, full_name="Conflicted", contact_no="")
+        user.first_name = "Updated"
+
+        with self.assertRaises(ValidationError):
+            user.save()
+
+        user.refresh_from_db()
+        self.assertEqual(user.first_name, "")
+        self.assertTrue(Student.objects.filter(user=user).exists())
+        self.assertTrue(Owner.objects.filter(user=user).exists())
 
 
 class SignUpViewTests(TestCase):
