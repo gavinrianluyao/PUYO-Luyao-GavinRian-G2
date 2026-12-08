@@ -3,11 +3,15 @@
 {% block title %}Owner Sign Up | PUYO{% endblock %}
 
 {% block content %}
-<h2>Owner Sign Up</h2>
-<p>Register your boarding house owner account.</p>
-<form method="post">
-    {% csrf_token %}
-    {{ form.as_p }}
-    <button type="submit">Create Owner Account</button>
-</form>
+<section class="card auth-card">
+    <p class="eyebrow">Owner workspace</p>
+    <h1>Create your owner account</h1>
+    <p>Manage properties, tenant billing, payments, and reminders from one dashboard.</p>
+    <form method="post">
+        {% csrf_token %}
+        {{ form.as_p }}
+        <button type="submit">Create owner account</button>
+    </form>
+    <p class="auth-footer">Already have an account? <a href="{% url 'login' %}">Log in</a>.</p>
+</section>
 {% endblock %}

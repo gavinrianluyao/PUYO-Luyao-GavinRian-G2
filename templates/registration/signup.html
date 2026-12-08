@@ -3,10 +3,15 @@
 {% block title %}Student Sign Up | PUYO{% endblock %}
 
 {% block content %}
-<h2>Student Sign Up</h2>
+<section class="card auth-card">
+    <p class="eyebrow">Student portal</p>
+    <h1>Create your student account</h1>
+    <p>Access your statements, room details, and payment reminders in one place.</p>
     <form method="post">
         {% csrf_token %}
         {{ form.as_p }}
-        <button type="submit">Create Student Account</button>
+        <button type="submit">Create student account</button>
     </form>
+    <p class="auth-footer">Already have an account? <a href="{% url 'login' %}">Log in</a>.</p>
+</section>
 {% endblock %}
