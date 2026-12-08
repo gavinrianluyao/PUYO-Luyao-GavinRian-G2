@@ -1,11 +1,17 @@
 {% extends 'base.html' %}
 
+{% block title %}Log in | PUYO{% endblock %}
+
 {% block content %}
-<h2>Login</h2>
+<section class="card auth-card">
+    <p class="eyebrow">Welcome back</p>
+    <h1>Log in to PUYO</h1>
+    <p>Stay on top of your accommodation and billing reminders.</p>
     <form method="post">
         {% csrf_token %}
         {{ form.as_p }}
-        <button type="submit">Login</button>
+        <button type="submit">Log in</button>
     </form>
-<p>No account? <a href="{% url 'signup' %}">Sign up here</a>.</p>
+    <p class="auth-footer">New to PUYO? <a href="{% url 'signup' %}">Create a student account</a> or <a href="{% url 'owner_signup' %}">register as an owner</a>.</p>
+</section>
 {% endblock %}

@@ -6,46 +6,70 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}PUYO{% endblock %}</title>
     <link rel="stylesheet" href="{% static 'dashboard/styles.css' %}">
+    <script src="{% static 'dashboard/interactions.js' %}" defer></script>
 </head>
 <body>
-    <nav>
-        <a href="{% url 'dashboard' %}">PUYO</a>
-        {% if user.is_authenticated %}
-            <span>Welcome, {{ user.username }}!</span>
-            <a href="{% url 'profile' %}">My profile</a>
-            {% if user.role == 'OWNER' %}
-                <a href="{% url 'admin_panel' %}">Tenants</a>
-                <a href="{% url 'room_list' %}">Rooms</a>
-                <a href="{% url 'announcement_list' %}">Announcements</a>
-                <a href="{% url 'room_assign' %}">Assign room</a>
-                <a href="{% url 'bill_list' %}">Bills &amp; Payments</a>
-            {% else %}
-                <a href="{% url 'announcement_list' %}">Announcements</a>
-                <a href="{% url 'student_bill_list' %}">My Bills</a>
-                <a href="{% url 'notification_list' %}">
-                    Reminders
-                    {% if unread_notifications %}
-                        <span class="badge-unread">{{ unread_notifications }}</span>
-                    {% endif %}
-                </a>
-            {% endif %}
-            <form method="post" action="{% url 'logout' %}">
-                {% csrf_token %}
-                <button type="submit">Logout</button>
-            </form>
-        {% else %}
-            <a href="{% url 'login' %}">Login</a>
-            <a href="{% url 'signup' %}">Student Sign Up</a>
-            <a href="{% url 'owner_signup' %}">Owner Sign Up</a>
-        {% endif %}
-    </nav>
-    <main>
+    <header class="site-header">
+        <nav class="site-nav" aria-label="Main navigation">
+            <a class="brand" href="{% url 'dashboard' %}">
+                <span class="brand-mark" aria-hidden="true">P</span>
+                <span class="brand-copy">
+                    <strong>PUYO</strong>
+                    <small>Billing, in sync</small>
+                </span>
+            </a>
+            <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="primary-navigation" data-menu-toggle>
+                <span class="menu-icon" aria-hidden="true"></span>
+                <span class="sr-only">Toggle navigation</span>
+            </button>
+            <div class="nav-panel" id="primary-navigation">
+                {% if user.is_authenticated %}
+                    <div class="nav-links">
+                        <span class="welcome-message">Welcome, {{ user.first_name|default:user.username }}</span>
+                        {% if user.role == 'OWNER' %}
+                            <a class="nav-link" href="{% url 'admin_panel' %}">Tenants</a>
+                            <a class="nav-link" href="{% url 'room_list' %}">Rooms</a>
+                            <a class="nav-link" href="{% url 'announcement_list' %}">Announcements</a>
+                            <a class="nav-link" href="{% url 'room_assign' %}">Assign room</a>
+                            <a class="nav-link" href="{% url 'bill_list' %}">Bills &amp; Payments</a>
+                        {% else %}
+                            <a class="nav-link" href="{% url 'announcement_list' %}">Announcements</a>
+                            <a class="nav-link" href="{% url 'student_bill_list' %}">My Bills</a>
+                            <a class="nav-link" href="{% url 'notification_list' %}">
+                                Reminders
+                                {% if unread_notifications %}
+                                    <span class="badge-unread">{{ unread_notifications }}</span>
+                                {% endif %}
+                            </a>
+                        {% endif %}
+                    </div>
+                    <div class="nav-actions">
+                        <a class="nav-link nav-profile" href="{% url 'profile' %}">My profile</a>
+                        <form method="post" action="{% url 'logout' %}">
+                            {% csrf_token %}
+                            <button class="nav-logout" type="submit">Log out</button>
+                        </form>
+                    </div>
+                {% else %}
+                    <div class="nav-links nav-links-public">
+                        <a class="nav-link" href="{% url 'login' %}">Login</a>
+                        <a class="nav-link" href="{% url 'signup' %}">Student Sign Up</a>
+                        <a class="nav-link" href="{% url 'owner_signup' %}">Owner Sign Up</a>
+                    </div>
+                {% endif %}
+            </div>
+        </nav>
+    </header>
+    <main class="page-shell">
         {% if messages %}
-            <ul class="messages" role="status">
+            <div class="flash-stack" role="status" aria-live="polite">
                 {% for message in messages %}
-                    <li>{{ message }}</li>
+                    <div class="toast toast-{{ message.tags }}">
+                        <span>{{ message }}</span>
+                        <button class="toast-dismiss" type="button" aria-label="Dismiss message" data-dismiss></button>
+                    </div>
                 {% endfor %}
-            </ul>
+            </div>
         {% endif %}
         {% block content %}
         {% endblock %}
