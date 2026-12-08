@@ -2,16 +2,18 @@ from datetime import date, timedelta
 from decimal import Decimal
 from io import StringIO
 from unittest.mock import patch
+from django.contrib import admin
 from django.core.exceptions import ValidationError
 from django.core import mail
 from django.core.management import call_command
 from django.db import IntegrityError, transaction
 from django.db.models.deletion import ProtectedError
-from django.test import Client, TestCase, override_settings
+from django.test import Client, RequestFactory, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
 from accounts.models import CustomUser, Owner, Student
+from dashboard.admin import BillAdmin, BillItemAdmin, BillItemInline
 from dashboard.forms import TenancyUpdateForm
 from dashboard.models import Announcement, BoardingHouse, Room, Tenancy
 
@@ -2007,9 +2009,11 @@ class BillingTests(TestCase):
             message="Payment is overdue.",
         )
 
-        for record in (self.tenancy, self.room, self.house, bill):
+        for record in (self.tenancy, self.room, self.house):
             with self.assertRaises(ProtectedError):
                 record.delete()
+        with self.assertRaises(ValidationError):
+            bill.delete()
 
         self.client.force_login(self.owner_user)
         response = self.client.post(
@@ -2171,22 +2175,30 @@ class BillingTests(TestCase):
 
     def test_database_rejects_duplicate_active_billing_period(self):
         start = date.today() + timedelta(days=30)
-        Bill.objects.create(
-            tenancy=self.tenancy,
-            created_by=self.owner,
-            period_start=start,
-            period_end=start + timedelta(days=30),
-            due_date=start + timedelta(days=4),
-        )
-
-        with self.assertRaises(IntegrityError):
-            with transaction.atomic():
-                Bill.objects.create(
+        Bill.objects.bulk_create(
+            [
+                Bill(
                     tenancy=self.tenancy,
                     created_by=self.owner,
                     period_start=start,
                     period_end=start + timedelta(days=30),
                     due_date=start + timedelta(days=4),
+                )
+            ]
+        )
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Bill.objects.bulk_create(
+                    [
+                        Bill(
+                            tenancy=self.tenancy,
+                            created_by=self.owner,
+                            period_start=start,
+                            period_end=start + timedelta(days=30),
+                            due_date=start + timedelta(days=4),
+                        )
+                    ]
                 )
 
     def test_bill_item_endpoint_rejects_nonpositive_charge(self):
@@ -2451,3 +2463,167 @@ class BillingTests(TestCase):
         self.client.force_login(self.student_user)
         response = self.client.get(reverse("student_bill_list"))
         self.assertContains(response, 'class="badge-unread">1</span>')
+
+    def test_bill_creation_requires_the_tenancy_house_owner(self):
+        with self.assertRaises(ValidationError):
+            Bill.objects.create(
+                tenancy=self.tenancy,
+                created_by=self.owner2,
+                period_start=date.today() + timedelta(days=30),
+                period_end=date.today() + timedelta(days=60),
+                due_date=date.today() + timedelta(days=35),
+            )
+        self.assertFalse(Bill.objects.exists())
+
+    def test_bills_cannot_be_deleted_through_instance_or_queryset(self):
+        bill = Bill.objects.create(
+            tenancy=self.tenancy,
+            created_by=self.owner,
+            period_start=date.today() + timedelta(days=30),
+            period_end=date.today() + timedelta(days=60),
+            due_date=date.today() + timedelta(days=35),
+        )
+
+        with self.assertRaises(ValidationError):
+            bill.delete()
+        with self.assertRaises(ValidationError):
+            Bill.objects.filter(pk=bill.pk).delete()
+
+        self.assertTrue(Bill.objects.filter(pk=bill.pk).exists())
+
+    def test_bill_item_queryset_delete_preserves_items_and_recalculates_total(self):
+        bill, first_item = self.create_bill_with_item()
+        second_item = BillItem.objects.create(
+            bill=bill,
+            charge_type=BillItem.ChargeType.WATER,
+            amount=Decimal("250.00"),
+        )
+
+        with self.assertRaises(ValidationError):
+            BillItem.objects.filter(bill=bill).delete()
+        self.assertEqual(bill.items.count(), 2)
+        bill.refresh_from_db()
+        self.assertEqual(bill.total_amount, Decimal("3250.00"))
+
+        deleted_count, _ = BillItem.objects.filter(pk=first_item.pk).delete()
+        self.assertEqual(deleted_count, 1)
+        bill.refresh_from_db()
+        self.assertEqual(bill.total_amount, Decimal("250.00"))
+
+        with self.assertRaises(ValidationError):
+            BillItem.objects.filter(pk=second_item.pk).delete()
+        bill.refresh_from_db()
+        self.assertEqual(bill.items.count(), 1)
+        self.assertEqual(bill.total_amount, Decimal("250.00"))
+
+    def test_payment_queryset_delete_recalculates_bill_status(self):
+        bill, _ = self.create_bill_with_item()
+        first_payment = Payment.objects.create(
+            bill=bill,
+            recorded_by=self.owner,
+            amount_paid=Decimal("1500.00"),
+            payment_date=date.today(),
+            method=Payment.Method.CASH,
+        )
+        Payment.objects.create(
+            bill=bill,
+            recorded_by=self.owner,
+            amount_paid=Decimal("1500.00"),
+            payment_date=date.today(),
+            method=Payment.Method.CASH,
+        )
+        bill.refresh_from_db()
+        self.assertEqual(bill.status, Bill.Status.PAID)
+
+        deleted_count, _ = Payment.objects.filter(pk=first_payment.pk).delete()
+
+        self.assertEqual(deleted_count, 1)
+        bill.refresh_from_db()
+        self.assertEqual(bill.status, Bill.Status.PARTIAL)
+        self.assertEqual(bill.total_payments, Decimal("1500.00"))
+
+    def test_paid_bill_cannot_be_edited_and_void_bill_cannot_be_reopened(self):
+        bill, _ = self.create_bill_with_item()
+        Payment.objects.create(
+            bill=bill,
+            recorded_by=self.owner,
+            amount_paid=Decimal("3000.00"),
+            payment_date=date.today(),
+            method=Payment.Method.CASH,
+        )
+        bill.refresh_from_db()
+        bill.period_end += timedelta(days=1)
+
+        with self.assertRaises(ValidationError):
+            bill.save()
+        bill.refresh_from_db()
+        self.assertEqual(
+            bill.period_end,
+            bill.period_start + timedelta(days=30),
+        )
+
+        bill.void_bill()
+        bill.status = Bill.Status.UNPAID
+        with self.assertRaises(ValidationError):
+            bill.save()
+        bill.refresh_from_db()
+        self.assertEqual(bill.status, Bill.Status.VOID)
+
+    def test_billing_admin_preserves_bill_and_item_invariants(self):
+        administrator = CustomUser.objects.create_superuser(
+            username="billingadmin",
+            email="billingadmin@example.com",
+            password="AdminPassword123!",
+        )
+        request = RequestFactory().get("/")
+        request.user = administrator
+        bill_admin = BillAdmin(Bill, admin.site)
+        item_admin = BillItemAdmin(BillItem, admin.site)
+        admin_bill, item = self.create_bill_with_item()
+
+        self.assertFalse(bill_admin.has_delete_permission(request, admin_bill))
+        self.assertNotIn(
+            "delete_selected",
+            bill_admin.get_actions(request),
+        )
+
+        self.assertFalse(item_admin.has_delete_permission(request, item))
+        self.assertNotIn("delete_selected", item_admin.get_actions(request))
+
+        inline = BillItemInline(Bill, admin.site)
+        formset_class = inline.get_formset(request)
+        prefix = formset_class.get_default_prefix()
+        empty_formset = formset_class(
+            data={
+                f"{prefix}-TOTAL_FORMS": "1",
+                f"{prefix}-INITIAL_FORMS": "0",
+                f"{prefix}-MIN_NUM_FORMS": "1",
+                f"{prefix}-MAX_NUM_FORMS": "1000",
+            },
+            instance=Bill.objects.create(
+                tenancy=self.tenancy,
+                created_by=self.owner,
+                period_start=date.today() + timedelta(days=90),
+                period_end=date.today() + timedelta(days=120),
+                due_date=date.today() + timedelta(days=95),
+            ),
+        )
+        self.assertFalse(empty_formset.is_valid())
+
+        paid_bill, _ = self.create_bill_with_item(
+            period_start=date.today() + timedelta(days=150)
+        )
+        Payment.objects.create(
+            bill=paid_bill,
+            recorded_by=self.owner,
+            amount_paid=paid_bill.total_amount,
+            payment_date=date.today(),
+            method=Payment.Method.CASH,
+        )
+        paid_bill.refresh_from_db()
+        readonly_fields = bill_admin.get_readonly_fields(request, paid_bill)
+        self.assertTrue(
+            {"total_amount", "status", "period_start", "period_end"}.issubset(
+                readonly_fields
+            )
+        )
