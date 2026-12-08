@@ -11,6 +11,12 @@ class CustomUserAdmin(UserAdmin):
         ("Boarding House Role", {"fields": ("role", "contact_number")}),
     )
 
+    def get_readonly_fields(self, request, obj=None):
+        readonly_fields = list(super().get_readonly_fields(request, obj))
+        if obj is not None and "role" not in readonly_fields:
+            readonly_fields.append("role")
+        return readonly_fields
+
 
 @admin.register(Owner)
 class OwnerAdmin(admin.ModelAdmin):
