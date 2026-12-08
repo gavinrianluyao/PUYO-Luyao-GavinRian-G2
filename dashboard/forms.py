@@ -2,7 +2,15 @@ from django import forms
 from django.core.exceptions import ValidationError
 from django.utils import timezone
 from accounts.models import CustomUser, Student
-from .models import Bill, BillItem, BoardingHouse, Payment, Room, Tenancy
+from .models import (
+    Announcement,
+    Bill,
+    BillItem,
+    BoardingHouse,
+    Payment,
+    Room,
+    Tenancy,
+)
 
 
 class BoardingHouseForm(forms.ModelForm):
@@ -19,6 +27,42 @@ class BoardingHouseForm(forms.ModelForm):
         }
 
 
+class AnnouncementForm(forms.ModelForm):
+    title = forms.CharField(max_length=150, strip=False)
+    content = forms.CharField(
+        strip=False,
+        widget=forms.Textarea(
+            attrs={
+                "rows": 6,
+                "placeholder": "Share an update with residents of this house.",
+            }
+        ),
+    )
+
+    class Meta:
+        model = Announcement
+        fields = ("house", "title", "content")
+
+    def __init__(self, *args, owner=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        if owner is not None:
+            self.fields["house"].queryset = BoardingHouse.objects.filter(
+                owner=owner
+            ).order_by("name", "house_id")
+
+    def clean_title(self):
+        title = self.cleaned_data["title"]
+        if not title.strip():
+            raise forms.ValidationError("Enter a title for the announcement.")
+        return title.strip()
+
+    def clean_content(self):
+        content = self.cleaned_data["content"]
+        if not content.strip():
+            raise forms.ValidationError("Enter announcement content.")
+        return content.strip()
+
+
 class RoomForm(forms.ModelForm):
     class Meta:
         model = Room
@@ -26,10 +70,58 @@ class RoomForm(forms.ModelForm):
 
     def __init__(self, owner=None, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.fields["status"].help_text = (
+            "Room availability is calculated from active tenants. Select "
+            "Under Maintenance to prevent new assignments."
+        )
         if owner is not None:
             self.fields["house"].queryset = BoardingHouse.objects.filter(
                 owner=owner
             )
+
+    def clean(self):
+        cleaned_data = super().clean()
+        capacity = cleaned_data.get("capacity")
+        status = cleaned_data.get("status")
+
+        if capacity is None or status is None:
+            return cleaned_data
+
+        active_tenants = (
+            self.instance.active_tenants_count if self.instance.pk else 0
+        )
+        if capacity < active_tenants:
+            self.add_error(
+                "capacity",
+                "Capacity cannot be lower than the number of active tenants.",
+            )
+        elif status != Room.Status.MAINTENANCE:
+            cleaned_data["status"] = (
+                Room.Status.OCCUPIED
+                if active_tenants >= capacity
+                else Room.Status.AVAILABLE
+            )
+
+        return cleaned_data
+
+
+class RoomManagementFilterForm(forms.Form):
+    house = forms.ModelChoiceField(
+        queryset=BoardingHouse.objects.none(),
+        required=False,
+        empty_label="All boarding houses",
+    )
+    status = forms.ChoiceField(
+        choices=[("", "All statuses"), *Room.Status.choices],
+        required=False,
+    )
+
+    def __init__(self, *args, owner=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        if owner is not None:
+            self.fields["house"].queryset = BoardingHouse.objects.filter(
+                owner=owner
+            ).order_by("name", "house_id")
 
 
 class TenancyAssignmentForm(forms.ModelForm):
@@ -137,10 +229,15 @@ class TenancyUpdateForm(forms.ModelForm):
         cleaned_data = super().clean()
         start_date = cleaned_data.get("start_date")
         end_date = cleaned_data.get("end_date")
+        status = cleaned_data.get("status")
         # BR-019: End date cannot be earlier than start date
         if end_date and start_date and end_date < start_date:
             self.add_error(
                 "end_date", "The end date cannot be earlier than the start date."
+            )
+        if status == Tenancy.Status.ENDED and not end_date:
+            self.add_error(
+                "end_date", "An end date is required when ending a tenancy."
             )
         return cleaned_data
 
@@ -148,10 +245,26 @@ class TenancyUpdateForm(forms.ModelForm):
 class EndTenancyForm(forms.Form):
     end_date = forms.DateField(
         widget=forms.DateInput(attrs={"type": "date"}),
-        initial=timezone.now,
+        initial=timezone.localdate,
         required=True,
         help_text="Date the tenancy ended.",
     )
+
+    def __init__(self, *args, tenancy=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.tenancy = tenancy
+
+    def clean_end_date(self):
+        end_date = self.cleaned_data["end_date"]
+        if (
+            self.tenancy is not None
+            and self.tenancy.start_date
+            and end_date < self.tenancy.start_date
+        ):
+            raise ValidationError(
+                "The end date of a tenancy cannot be earlier than its start date (BR-019)."
+            )
+        return end_date
 
 
 
@@ -307,7 +420,12 @@ class PaymentForm(forms.ModelForm):
     )
     payment_date = forms.DateField(
         widget=forms.DateInput(attrs={"type": "date"}),
-        initial=timezone.now,
+        initial=timezone.localdate,
+    )
+    idempotency_key = forms.CharField(
+        required=False,
+        max_length=64,
+        widget=forms.HiddenInput(),
     )
 
     class Meta:
@@ -319,6 +437,10 @@ class PaymentForm(forms.ModelForm):
         self.bill = bill
         if bill and "amount_paid" not in self.data and not self.is_bound:
             self.fields["amount_paid"].initial = bill.balance_remaining
+
+    def clean_idempotency_key(self):
+        key = (self.cleaned_data.get("idempotency_key") or "").strip()
+        return key or None
 
     def clean_amount_paid(self):
         amount = self.cleaned_data.get("amount_paid")

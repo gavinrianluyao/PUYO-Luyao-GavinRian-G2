@@ -1,8 +1,8 @@
 # PUYO
 
 PUYO is a Django application with student and owner accounts, role-specific
-dashboards, and private profile management. Public registration creates student
-accounts; owner accounts should be assigned by an administrator.
+dashboards, and private profile management. Students and boarding house owners
+can register through separate public signup forms.
 
 ## Setup
 
@@ -41,8 +41,38 @@ python manage.py migrate
 python manage.py runserver
 ```
 
+## Payment reminders
+
+In-app reminders work by default. To create reminders independently of page
+visits, schedule this command to run once daily:
+
+```powershell
+python manage.py process_payment_reminders
+```
+
+Payment reminders are in-app only. No email or SMS credentials or providers
+are required.
+
+## Recurring billing
+
+Schedule this command to run once daily to generate rent bills for the current
+calendar month:
+
+```powershell
+python manage.py generate_recurring_bills
+```
+
+For each active tenancy without an overlapping rent bill, the command creates
+a bill for the current month using its agreed monthly rent. If the tenancy
+starts during the current month, the bill covers the start date through
+month-end and charges the full monthly rent. Bills are due five days after the
+billing period starts. An existing rent bill that overlaps the period,
+including a void bill, prevents automatic recreation; zero-rent tenancies are
+skipped and reported. The command does not backfill past months or add utility
+charges.
+
 Create an administrator with `python manage.py createsuperuser`. Use the Django
-admin site to assign the `Owner` role to an owner account.
+admin site for site administration and account management.
 
 ## Tests
 

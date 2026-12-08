@@ -40,6 +40,51 @@ class BoardingHouse(models.Model):
         return self.rooms.filter(status=Room.Status.OCCUPIED)
 
 
+class Announcement(models.Model):
+    announcement_id = models.AutoField(primary_key=True)
+    house = models.ForeignKey(
+        BoardingHouse,
+        on_delete=models.CASCADE,
+        related_name="announcements",
+    )
+    posted_by = models.ForeignKey(
+        Owner,
+        on_delete=models.PROTECT,
+        related_name="posted_announcements",
+    )
+    title = models.CharField(max_length=150)
+    content = models.TextField()
+    posted_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "dashboard_announcement"
+        verbose_name = "Announcement"
+        verbose_name_plural = "Announcements"
+        ordering = ["-posted_at", "-announcement_id"]
+
+    def __str__(self):
+        return self.title
+
+    def clean(self):
+        super().clean()
+        errors = {}
+        if self.house_id and self.posted_by_id:
+            if self.house.owner_id != self.posted_by_id:
+                errors["posted_by"] = (
+                    "Announcements must be posted by the owner of the house."
+                )
+        if self.title is not None and not self.title.strip():
+            errors["title"] = "Enter a title for the announcement."
+        if self.content is not None and not self.content.strip():
+            errors["content"] = "Enter announcement content."
+        if errors:
+            raise ValidationError(errors)
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+
 class Room(models.Model):
     class Status(models.TextChoices):
         AVAILABLE = "AVAILABLE", "Available"
@@ -268,6 +313,11 @@ class Tenancy(models.Model):
 
 
 
+class BillQuerySet(models.QuerySet):
+    def delete(self):
+        raise ValidationError("Bills cannot be deleted; mark them as void.")
+
+
 class Bill(models.Model):
     class Status(models.TextChoices):
         UNPAID = "UNPAID", "Unpaid"
@@ -304,6 +354,8 @@ class Bill(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    objects = BillQuerySet.as_manager()
+
     class Meta:
         db_table = "dashboard_bill"
         verbose_name = "Bill"
@@ -339,6 +391,8 @@ class Bill(models.Model):
 
     @property
     def balance_remaining(self):
+        if self.status == self.Status.VOID:
+            return Decimal("0.00")
         return max(Decimal("0.00"), self.total_amount - self.total_payments)
 
     @property
@@ -355,7 +409,7 @@ class Bill(models.Model):
         if self.status == self.Status.VOID:
             return
 
-        today = timezone.now().date()
+        today = timezone.localdate()
         total_paid = self.total_payments
 
         if self.total_amount > 0 and total_paid >= self.total_amount:
@@ -389,6 +443,18 @@ class Bill(models.Model):
 
     def clean(self):
         super().clean()
+        if (
+            self.tenancy_id
+            and self.created_by_id
+            and self.created_by_id != self.tenancy.room.house.owner_id
+        ):
+            raise ValidationError(
+                {
+                    "created_by": (
+                        "A bill must be issued by the owner of the tenancy's boarding house."
+                    )
+                }
+            )
         # BR-024: The due date of a bill cannot be earlier than the start of its billing period.
         if (
             self.due_date
@@ -425,12 +491,87 @@ class Bill(models.Model):
                     "A bill already exists for this tenancy during this billing period (BR-027). Add additional charges as bill items instead."
                 )
 
+    @transaction.atomic
+    def save(self, *args, **kwargs):
+        original = None
+        if self.pk:
+            original = type(self).objects.select_for_update().filter(
+                pk=self.pk
+            ).first()
+
+        if original is not None:
+            protected_fields = (
+                "tenancy_id",
+                "created_by_id",
+                "period_start",
+                "period_end",
+                "due_date",
+                "total_amount",
+            )
+            if original.status in (self.Status.PAID, self.Status.VOID) and any(
+                getattr(original, field) != getattr(self, field)
+                for field in protected_fields
+            ):
+                raise ValidationError(
+                    "A fully paid or void bill cannot be edited (BR-028)."
+                )
+            if original.status == self.Status.VOID and self.status != self.Status.VOID:
+                raise ValidationError("A void bill cannot be reopened.")
+
+        self.full_clean()
+        if self.status != self.Status.VOID:
+            total_paid = self.total_payments if self.pk else Decimal("0.00")
+            today = timezone.localdate()
+            if self.total_amount > 0 and total_paid >= self.total_amount:
+                self.status = self.Status.PAID
+            elif total_paid > 0:
+                self.status = (
+                    self.Status.OVERDUE
+                    if self.due_date < today
+                    else self.Status.PARTIAL
+                )
+            else:
+                self.status = (
+                    self.Status.OVERDUE
+                    if self.due_date < today
+                    else self.Status.UNPAID
+                )
+
+        update_fields = kwargs.get("update_fields")
+        if (
+            original is not None
+            and update_fields is not None
+            and self.status != original.status
+        ):
+            kwargs["update_fields"] = set(update_fields) | {"status"}
+
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Bills cannot be deleted; mark them as void.")
+
 
 def _sync_bill_state(original, current):
     if original is not None and original is not current:
         original.total_amount = current.total_amount
         original.status = current.status
         original.updated_at = current.updated_at
+
+
+class BillItemQuerySet(models.QuerySet):
+    def delete(self):
+        deleted_count = 0
+        deleted_models = {}
+        with transaction.atomic():
+            items = self.select_related("bill").order_by("bill_id", "pk")
+            for item in items:
+                count, models_deleted = item.delete()
+                deleted_count += count
+                for model_name, model_count in models_deleted.items():
+                    deleted_models[model_name] = (
+                        deleted_models.get(model_name, 0) + model_count
+                    )
+        return deleted_count, deleted_models
 
 
 class BillItem(models.Model):
@@ -456,6 +597,8 @@ class BillItem(models.Model):
         decimal_places=2,
         validators=[MinValueValidator(Decimal("0.01"))],
     )
+
+    objects = BillItemQuerySet.as_manager()
 
     class Meta:
         db_table = "dashboard_bill_item"
@@ -517,6 +660,22 @@ class BillItem(models.Model):
         return deleted
 
 
+class PaymentQuerySet(models.QuerySet):
+    def delete(self):
+        deleted_count = 0
+        deleted_models = {}
+        with transaction.atomic():
+            payments = self.select_related("bill").order_by("bill_id", "pk")
+            for payment in payments:
+                count, models_deleted = payment.delete()
+                deleted_count += count
+                for model_name, model_count in models_deleted.items():
+                    deleted_models[model_name] = (
+                        deleted_models.get(model_name, 0) + model_count
+                    )
+        return deleted_count, deleted_models
+
+
 class Payment(models.Model):
     class Method(models.TextChoices):
         CASH = "CASH", "Cash"
@@ -546,7 +705,12 @@ class Payment(models.Model):
         choices=Method.choices,
     )
     remarks = models.CharField(max_length=255, blank=True, null=True)
+    idempotency_key = models.CharField(
+        max_length=64, unique=True, null=True, blank=True
+    )
     recorded_at = models.DateTimeField(auto_now_add=True)
+
+    objects = PaymentQuerySet.as_manager()
 
     class Meta:
         db_table = "dashboard_payment"
@@ -570,13 +734,41 @@ class Payment(models.Model):
                 {"amount_paid": "Payment amount must be greater than 0."}
             )
 
+        existing_payment = None
+        if self.pk:
+            existing_payment = Payment.objects.filter(pk=self.pk).only(
+                "bill_id", "amount_paid"
+            ).first()
+            if (
+                existing_payment
+                and existing_payment.bill_id != self.bill_id
+            ):
+                raise ValidationError(
+                    {
+                        "bill": (
+                            "A recorded payment cannot be reassigned to another bill."
+                        )
+                    }
+                )
+
+        if self.bill_id and self.recorded_by_id:
+            bill_owner_id = self.bill.tenancy.room.house.owner_id
+            if bill_owner_id != self.recorded_by_id:
+                raise ValidationError(
+                    {
+                        "recorded_by": (
+                            "Payments must be recorded by the owner of the bill's boarding house."
+                        )
+                    }
+                )
+
         if hasattr(self, "bill") and self.bill:
             if self.bill.status == Bill.Status.VOID:
                 raise ValidationError("Cannot record payment for a Void bill.")
 
             current_payments = self.bill.total_payments
-            if self.pk:
-                current_payments -= Payment.objects.get(pk=self.pk).amount_paid
+            if existing_payment:
+                current_payments -= existing_payment.amount_paid
 
             # BR-033: Total payments on a bill cannot exceed the bill's total amount
             if (current_payments + self.amount_paid) > self.bill.total_amount:
@@ -651,6 +843,27 @@ class Notification(models.Model):
     def __str__(self):
         return f"{self.get_type_display()} for {self.student}: {self.message}"
 
+    def clean(self):
+        super().clean()
+        if self.student_id and self.bill_id:
+            bill_student_id = self.bill.tenancy.student_id
+            if bill_student_id != self.student_id:
+                raise ValidationError(
+                    {
+                        "student": (
+                            "Payment reminders must be addressed to the student "
+                            "on the bill."
+                        )
+                    }
+                )
+
+    def save(self, *args, **kwargs):
+        self.full_clean(validate_unique=False, validate_constraints=False)
+        super().save(*args, **kwargs)
+
+
+PAYMENT_REMINDER_LEAD_DAYS = 3
+
 
 def check_and_create_bill_reminders(bill):
     """
@@ -662,29 +875,54 @@ def check_and_create_bill_reminders(bill):
     if bill.status in [Bill.Status.PAID, Bill.Status.VOID]:
         return
 
-    today = timezone.now().date()
+    now = timezone.now()
+    today = now.date()
     student = bill.tenancy.student
 
     # Upcoming reminder: within 3 days of due date
-    if today <= bill.due_date and (bill.due_date - today).days <= 3:
-        Notification.objects.get_or_create(
+    days_until_due = (bill.due_date - today).days
+    if 0 <= days_until_due <= PAYMENT_REMINDER_LEAD_DAYS:
+        message = (
+            f"Reminder: Your bill for {bill.tenancy.room} of "
+            f"₱{bill.balance_remaining} is due on {bill.due_date}."
+        )
+        notification, created = Notification.objects.get_or_create(
             bill=bill,
             type=Notification.Type.UPCOMING,
             defaults={
                 "student": student,
-                "message": f"Reminder: Your bill for {bill.tenancy.room} of ₱{bill.balance_remaining} is due on {bill.due_date}.",
-                "scheduled_at": timezone.now(),
+                "message": message,
+                "scheduled_at": now,
             },
         )
+        if (
+            not created
+            and not notification.is_read
+            and notification.message != message
+        ):
+            notification.message = message
+            notification.save(update_fields=["message"])
 
     # Overdue reminder: past due date and not fully paid
     if today > bill.due_date and bill.balance_remaining > 0:
-        Notification.objects.get_or_create(
+        message = (
+            f"URGENT: Your bill for {bill.tenancy.room} of "
+            f"₱{bill.balance_remaining} was due on {bill.due_date} "
+            "and is now overdue."
+        )
+        notification, created = Notification.objects.get_or_create(
             bill=bill,
             type=Notification.Type.OVERDUE,
             defaults={
                 "student": student,
-                "message": f"URGENT: Your bill for {bill.tenancy.room} of ₱{bill.balance_remaining} was due on {bill.due_date} and is now overdue.",
-                "scheduled_at": timezone.now(),
+                "message": message,
+                "scheduled_at": now,
             },
         )
+        if (
+            not created
+            and not notification.is_read
+            and notification.message != message
+        ):
+            notification.message = message
+            notification.save(update_fields=["message"])

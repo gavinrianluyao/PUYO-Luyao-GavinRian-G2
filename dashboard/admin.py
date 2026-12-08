@@ -50,6 +50,19 @@ class TenancyAdmin(admin.ModelAdmin):
 class BillItemInline(admin.TabularInline):
     model = BillItem
     extra = 1
+    min_num = 1
+    validate_min = True
+
+    def has_add_permission(self, request, obj=None):
+        return obj is None or obj.can_edit
+
+    def has_delete_permission(self, request, obj=None):
+        return obj is None or obj.can_edit
+
+    def get_readonly_fields(self, request, obj=None):
+        if obj is not None and not obj.can_edit:
+            return ("charge_type", "description", "amount")
+        return super().get_readonly_fields(request, obj)
 
 
 class PaymentInline(admin.TabularInline):
@@ -60,6 +73,7 @@ class PaymentInline(admin.TabularInline):
 
 @admin.register(Bill)
 class BillAdmin(admin.ModelAdmin):
+    readonly_fields = ("total_amount", "status", "created_at", "updated_at")
     list_display = [
         "bill_id",
         "tenancy",
@@ -74,12 +88,40 @@ class BillAdmin(admin.ModelAdmin):
     search_fields = ["tenancy__student__full_name", "bill_id"]
     inlines = [BillItemInline, PaymentInline]
 
+    def get_readonly_fields(self, request, obj=None):
+        readonly_fields = list(super().get_readonly_fields(request, obj))
+        if obj is not None and not obj.can_edit:
+            readonly_fields.extend(
+                (
+                    "tenancy",
+                    "created_by",
+                    "period_start",
+                    "period_end",
+                    "due_date",
+                )
+            )
+        return readonly_fields
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
 
 @admin.register(BillItem)
 class BillItemAdmin(admin.ModelAdmin):
+    actions = None
     list_display = ["item_id", "bill", "charge_type", "description", "amount"]
     list_filter = ["charge_type"]
     search_fields = ["bill__bill_id", "description"]
+
+    def get_readonly_fields(self, request, obj=None):
+        if obj is not None and not obj.bill.can_edit:
+            return ("bill", "charge_type", "description", "amount")
+        return super().get_readonly_fields(request, obj)
+
+    def has_delete_permission(self, request, obj=None):
+        if obj is not None:
+            return obj.bill.can_edit and obj.bill.items.count() > 1
+        return super().has_delete_permission(request, obj)
 
 
 @admin.register(Payment)

@@ -36,11 +36,51 @@
         <div class="actions-row">
             <a class="button" href="{% url 'bill_add' %}">+ Issue Bill</a>
             <a class="button" style="background: #0284c7;" href="{% url 'room_assign' %}">Assign Student</a>
+            <a class="button button-secondary" href="{% url 'room_list' %}">Manage Rooms</a>
             <a class="button button-secondary" href="{% url 'bill_list' %}">Bills &amp; Payments</a>
-            <a class="button button-secondary" href="{% url 'boarding_house_list' %}">Manage Properties</a>
             <a class="button button-secondary" href="{% url 'room_add' %}">+ Add Room</a>
             <a class="button button-secondary" href="{% url 'boarding_house_add' %}">+ Add House</a>
             <a class="button button-secondary" href="{% url 'admin_panel' %}">View Tenants</a>
+        </div>
+
+        <div class="subcard">
+            <div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap;">
+                <h2>Active Tenants</h2>
+                <a href="{% url 'admin_panel' %}" style="font-size: 0.85rem; font-weight: 600;">Manage all tenants &rarr;</a>
+            </div>
+            {% if active_tenancies %}
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th scope="col">Student</th>
+                                <th scope="col">Boarding House</th>
+                                <th scope="col">Room</th>
+                                <th scope="col">Monthly Rent</th>
+                                <th scope="col">Move-in Date</th>
+                                <th scope="col">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for tenancy in active_tenancies %}
+                                <tr>
+                                    <td><strong>{{ tenancy.student.full_name }}</strong></td>
+                                    <td>{{ tenancy.room.house.name }}</td>
+                                    <td>Room {{ tenancy.room.room_number }}</td>
+                                    <td>₱{{ tenancy.monthly_rent }}</td>
+                                    <td>{{ tenancy.start_date }}</td>
+                                    <td>
+                                        <a class="button button-secondary" style="padding: 0.25rem 0.5rem; font-size: 0.75rem;" href="{% url 'tenancy_edit' tenancy.pk %}">Edit</a>
+                                        <a class="button button-danger" style="padding: 0.25rem 0.5rem; font-size: 0.75rem;" href="{% url 'tenancy_end' tenancy.pk %}">End</a>
+                                    </td>
+                                </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {% else %}
+                <p>No active tenants across your boarding houses yet. <a href="{% url 'room_assign' %}">Assign a student to a room</a>.</p>
+            {% endif %}
         </div>
 
         {# Recent Bills Preview #}
@@ -85,6 +125,68 @@
             </div>
         {% endif %}
 
+        {% if houses %}
+            <div class="subcard">
+                <h2>Your Boarding Houses &amp; Rooms</h2>
+                {% for house in houses %}
+                    <div style="margin-bottom: 2rem; padding-bottom: 1.5rem; border-bottom: 1px solid #e2e8f0;">
+                        <div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap;">
+                            <div>
+                                <h3 style="margin: 0.25rem 0;">{{ house.name }}</h3>
+                                <p style="margin: 0.2rem 0; color: #64748b; font-size: 0.9rem;">{{ house.address }}</p>
+                            </div>
+                            <div style="gap: 0.5rem; display: flex; align-items: center;">
+                                <a class="button button-secondary" style="padding: 0.3rem 0.6rem; font-size: 0.8rem;" href="{% url 'boarding_house_detail' house.pk %}">View Details</a>
+                                <a class="button button-secondary" style="padding: 0.3rem 0.6rem; font-size: 0.8rem;" href="{% url 'boarding_house_edit' house.pk %}">Edit House</a>
+                                <a class="button button-danger" style="padding: 0.3rem 0.6rem; font-size: 0.8rem;" href="{% url 'boarding_house_delete' house.pk %}">Delete House</a>
+                            </div>
+                        </div>
+
+                        {% if house.rooms.all %}
+                            <div class="table-wrap">
+                                <table>
+                                    <thead>
+                                        <tr>
+                                            <th>Room #</th>
+                                            <th>Capacity</th>
+                                            <th>Occupancy</th>
+                                            <th>Monthly Rate</th>
+                                            <th>Status</th>
+                                            <th>Actions</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {% for room in house.rooms.all %}
+                                            <tr>
+                                                <td><strong>Room {{ room.room_number }}</strong></td>
+                                                <td>{{ room.capacity }}</td>
+                                                <td>{{ room.active_tenants_count }} / {{ room.capacity }}</td>
+                                                <td>₱{{ room.monthly_rate }}</td>
+                                                <td>
+                                                    <span class="badge badge-{{ room.status|lower }}">{{ room.get_status_display }}</span>
+                                                </td>
+                                                <td>
+                                                    <a class="button button-secondary" style="padding: 0.25rem 0.5rem; font-size: 0.75rem;" href="{% url 'room_edit' room.pk %}">Edit</a>
+                                                    <a class="button button-danger" style="padding: 0.25rem 0.5rem; font-size: 0.75rem;" href="{% url 'room_delete' room.pk %}">Delete</a>
+                                                </td>
+                                            </tr>
+                                        {% endfor %}
+                                    </tbody>
+                                </table>
+                            </div>
+                        {% else %}
+                            <p style="margin-top: 0.5rem;">No rooms in this boarding house yet. <a href="{% url 'room_add' %}">Add a room</a>.</p>
+                        {% endif %}
+                    </div>
+                {% endfor %}
+            </div>
+        {% else %}
+            <div class="subcard">
+                <p>You have not registered any boarding houses yet.</p>
+                <a class="button" href="{% url 'boarding_house_add' %}">Register your first boarding house</a>
+            </div>
+        {% endif %}
+
     {% else %}
         {# Student Dashboard (BR-044, BR-045, BR-037, BR-042) #}
 
@@ -124,6 +226,7 @@
                         <dd><span class="badge badge-active">Active Tenancy</span></dd>
                     </div>
                 </dl>
+                <a class="button button-secondary" href="{% url 'boarding_house_detail' active_tenancy.room.house.pk %}">View Boarding House Information</a>
             </div>
 
             {% if house_rules %}
@@ -132,6 +235,24 @@
                     <div style="white-space: pre-line; color: #334155;">{{ house_rules }}</div>
                 </div>
             {% endif %}
+
+            <div class="subcard">
+                <div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap;">
+                    <h2>Recent Announcements</h2>
+                    <a href="{% url 'announcement_list' %}" style="font-size: 0.85rem; font-weight: 600;">View All &rarr;</a>
+                </div>
+                {% if recent_announcements %}
+                    {% for announcement in recent_announcements %}
+                        <article style="border-top: 1px solid #e2e8f0; padding-top: 1rem; margin-top: 1rem;">
+                            <p class="eyebrow">{{ announcement.posted_at|date:"N j, Y, P" }}</p>
+                            <h3>{{ announcement.title }}</h3>
+                            <div style="white-space: pre-line;">{{ announcement.content }}</div>
+                        </article>
+                    {% endfor %}
+                {% else %}
+                    <p>No announcements have been posted for your boarding house.</p>
+                {% endif %}
+            </div>
 
         {% else %}
             <div class="subcard">

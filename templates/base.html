@@ -14,11 +14,13 @@
             <span>Welcome, {{ user.username }}!</span>
             <a href="{% url 'profile' %}">My profile</a>
             {% if user.role == 'OWNER' %}
-                <a href="{% url 'boarding_house_list' %}">Properties</a>
                 <a href="{% url 'admin_panel' %}">Tenants</a>
+                <a href="{% url 'room_list' %}">Rooms</a>
+                <a href="{% url 'announcement_list' %}">Announcements</a>
                 <a href="{% url 'room_assign' %}">Assign room</a>
                 <a href="{% url 'bill_list' %}">Bills &amp; Payments</a>
             {% else %}
+                <a href="{% url 'announcement_list' %}">Announcements</a>
                 <a href="{% url 'student_bill_list' %}">My Bills</a>
                 <a href="{% url 'notification_list' %}">
                     Reminders
@@ -33,7 +35,8 @@
             </form>
         {% else %}
             <a href="{% url 'login' %}">Login</a>
-            <a href="{% url 'signup' %}">Sign Up</a>
+            <a href="{% url 'signup' %}">Student Sign Up</a>
+            <a href="{% url 'owner_signup' %}">Owner Sign Up</a>
         {% endif %}
     </nav>
     <main>

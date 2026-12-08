@@ -10,7 +10,7 @@
             <h1>Bill #{{ bill.bill_id }}</h1>
         </div>
         <div>
-            <span class="badge badge-{{ bill.status|lower }}" style="font-size: 0.9rem; padding: 0.35rem 0.8rem;">{{ bill.get_status_display }}</span>
+            <span class="badge badge-{{ bill.status|lower }}" aria-label="Payment status: {{ bill.get_status_display }}" style="font-size: 0.9rem; padding: 0.35rem 0.8rem;">{{ bill.get_status_display }}</span>
         </div>
     </div>
 
@@ -26,16 +26,23 @@
             <div style="font-size: 0.85rem; color: #64748b;">Room {{ bill.tenancy.room.room_number }}</div>
         </div>
         <div>
-            <span class="stat-label">Period &amp; Due Date</span>
+            <span class="stat-label">Billing Period</span>
             <div style="font-weight: 700; margin-top: 0.25rem;">{{ bill.period_start }} to {{ bill.period_end }}</div>
-            <div style="font-size: 0.85rem; color: #64748b;">Due by: <strong>{{ bill.due_date }}</strong></div>
+        </div>
+        <div>
+            <span class="stat-label">Due Date</span>
+            <div style="font-weight: 700; margin-top: 0.25rem;">{{ bill.due_date }}</div>
+        </div>
+        <div>
+            <span class="stat-label">Payment Status</span>
+            <div style="font-weight: 700; margin-top: 0.25rem;">{{ bill.get_status_display }}</div>
         </div>
         <div>
             <span class="stat-label">Total Amount</span>
             <div class="stat-value" style="font-size: 1.4rem;">₱{{ bill.total_amount }}</div>
         </div>
         <div>
-            <span class="stat-label">Balance Remaining</span>
+            <span class="stat-label">Amount Due</span>
             <div class="stat-value" style="font-size: 1.4rem; color: {% if bill.balance_remaining > 0 %}#b91c1c{% else %}#166534{% endif %};">
                 ₱{{ bill.balance_remaining }}
             </div>
@@ -117,6 +124,7 @@
     </div>
 
     <div style="margin-top: 1.5rem;">
+        <a class="button button-secondary" href="{% url 'student_bill_statement' bill.pk %}">Download Statement (PDF)</a>
         <a class="button button-secondary" href="{% url 'student_bill_list' %}">Back to My Bills</a>
     </div>
 </section>

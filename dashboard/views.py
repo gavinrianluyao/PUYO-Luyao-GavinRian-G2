@@ -1,9 +1,17 @@
+from datetime import timedelta
+from decimal import Decimal
+from io import BytesIO
+import uuid
+from xml.sax.saxutils import escape
+
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 from django.contrib.messages.views import SuccessMessageMixin
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import transaction
-from django.db.models import Count, Prefetch, Q
+from django.db import IntegrityError, transaction
+from django.db.models import Case, Count, DecimalField, F, Q, Sum, Value, When
+from django.db.models.functions import Coalesce
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse_lazy
 from django.utils import timezone
@@ -16,20 +24,34 @@ from django.views.generic import (
     TemplateView,
     UpdateView,
 )
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.lib.units import mm
+from reportlab.platypus import (
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table,
+    TableStyle,
+)
 
 from accounts.models import CustomUser, Owner, Student
 from .forms import (
+    AnnouncementForm,
     BillCreateForm,
     BillItemForm,
     BillUpdateForm,
     BoardingHouseForm,
     EndTenancyForm,
     PaymentForm,
+    RoomManagementFilterForm,
     RoomForm,
     TenancyAssignmentForm,
     TenancyUpdateForm,
 )
 from .models import (
+    Announcement,
     Bill,
     BillItem,
     BoardingHouse,
@@ -72,6 +94,14 @@ def add_form_errors_as_messages(request, form):
             messages.error(request, str(error))
 
 
+def refresh_bill_status(bill):
+    previous_status = bill.status
+    bill.update_status(save=False)
+    if bill.status != previous_status:
+        bill.save(update_fields=["status", "updated_at"])
+    check_and_create_bill_reminders(bill)
+
+
 # ============================================================================
 # Dashboard Views (Read operations for Owner & Student)
 # ============================================================================
@@ -93,7 +123,12 @@ class DashboardView(LoginRequiredMixin, TemplateView):
                     "contact_no": (user.contact_number or "")[:20],
                 },
             )
-            rooms = Room.objects.filter(house__owner=owner).select_related("house")
+            houses = BoardingHouse.objects.filter(owner=owner).prefetch_related(
+                "rooms"
+            )
+            rooms = Room.objects.filter(house__owner=owner).select_related(
+                "house"
+            )
             active_tenancies = (
                 Tenancy.objects.filter(
                     room__house__owner=owner, status=Tenancy.Status.ACTIVE
@@ -103,61 +138,33 @@ class DashboardView(LoginRequiredMixin, TemplateView):
             )
             bills = Bill.objects.filter(
                 tenancy__room__house__owner=owner
-            ).select_related(
-                "tenancy",
-                "tenancy__student",
-                "tenancy__room",
-                "tenancy__room__house",
-            ).prefetch_related("payments")
+            ).select_related("tenancy", "tenancy__student").prefetch_related(
+                "payments"
+            )
 
             # Update statuses
             for b in bills:
-                b.update_status(save=True)
-                check_and_create_bill_reminders(b)
+                refresh_bill_status(b)
 
+            context["houses"] = houses
             context["rooms"] = rooms
-            context["houses_count"] = BoardingHouse.objects.filter(
-                owner=owner
+            context["houses_count"] = houses.count()
+            context["rooms_count"] = rooms.count()
+            context["available_rooms_count"] = rooms.filter(
+                status=Room.Status.AVAILABLE
             ).count()
-            room_counts = rooms.aggregate(
-                total=Count("room_id", distinct=True),
-                available=Count(
-                    "room_id",
-                    filter=Q(status=Room.Status.AVAILABLE),
-                    distinct=True,
-                ),
-                occupied=Count(
-                    "room_id",
-                    filter=Q(status=Room.Status.OCCUPIED),
-                    distinct=True,
-                ),
-                maintenance=Count(
-                    "room_id",
-                    filter=Q(status=Room.Status.MAINTENANCE),
-                    distinct=True,
-                ),
-            )
-            context["rooms_count"] = room_counts["total"]
-            context["available_rooms_count"] = room_counts["available"]
-            context["occupied_rooms_count"] = room_counts["occupied"]
-            context["maintenance_rooms_count"] = room_counts["maintenance"]
-            context["active_tenancies"] = active_tenancies
+            context["occupied_rooms_count"] = rooms.filter(
+                status=Room.Status.OCCUPIED
+            ).count()
+            context["maintenance_rooms_count"] = rooms.filter(
+                status=Room.Status.MAINTENANCE
+            ).count()
             context["active_tenancies_count"] = active_tenancies.count()
-            bill_counts = bills.aggregate(
-                total=Count("bill_id"),
-                unpaid=Count(
-                    "bill_id",
-                    filter=Q(
-                        status__in=[
-                            Bill.Status.UNPAID,
-                            Bill.Status.PARTIAL,
-                            Bill.Status.OVERDUE,
-                        ]
-                    ),
-                ),
-            )
-            context["total_bills_count"] = bill_counts["total"]
-            context["unpaid_bills_count"] = bill_counts["unpaid"]
+            context["active_tenancies"] = active_tenancies[:5]
+            context["total_bills_count"] = bills.count()
+            context["unpaid_bills_count"] = bills.filter(
+                status__in=[Bill.Status.UNPAID, Bill.Status.PARTIAL, Bill.Status.OVERDUE]
+            ).count()
             context["recent_bills"] = bills.order_by("-due_date")[:5]
         else:
             student, _ = Student.objects.get_or_create(
@@ -183,12 +190,18 @@ class DashboardView(LoginRequiredMixin, TemplateView):
             )
 
             # Check student bills and reminders
-            student_bills = Bill.objects.filter(
-                tenancy__student=student
-            ).order_by("-due_date")
+            student_bills = (
+                Bill.objects.filter(tenancy__student=student)
+                .select_related(
+                    "tenancy__student",
+                    "tenancy__room",
+                    "tenancy__room__house",
+                )
+                .prefetch_related("payments")
+                .order_by("-due_date")
+            )
             for b in student_bills:
-                b.update_status(save=True)
-                check_and_create_bill_reminders(b)
+                refresh_bill_status(b)
 
             unread_notifications = Notification.objects.filter(
                 student=student, is_read=False
@@ -197,6 +210,11 @@ class DashboardView(LoginRequiredMixin, TemplateView):
             context["active_tenancy"] = active_tenancy
             context["past_tenancies"] = past_tenancies
             context["student_bills"] = student_bills[:5]
+            context["recent_announcements"] = (
+                active_tenancy.room.house.announcements.all()[:3]
+                if active_tenancy
+                else Announcement.objects.none()
+            )
             context["active_bills_count"] = student_bills.filter(
                 status__in=[Bill.Status.UNPAID, Bill.Status.PARTIAL, Bill.Status.OVERDUE]
             ).count()
@@ -230,51 +248,123 @@ class AdminPanelView(OwnerRequiredMixin, TemplateView):
         return context
 
 
+class BoardingHouseDetailView(LoginRequiredMixin, DetailView):
+    model = BoardingHouse
+    template_name = "dashboard/boarding_house_detail.html"
+    context_object_name = "house"
+
+    def get_queryset(self):
+        user = self.request.user
+        if user.role == CustomUser.Role.OWNER:
+            owner = Owner.objects.filter(user=user).first()
+            if owner is None:
+                return BoardingHouse.objects.none()
+            return BoardingHouse.objects.filter(owner=owner)
+
+        if user.role == CustomUser.Role.STUDENT:
+            student = Student.objects.filter(user=user).first()
+            if student is None:
+                return BoardingHouse.objects.none()
+            return BoardingHouse.objects.filter(
+                rooms__tenancies__student=student,
+                rooms__tenancies__status=Tenancy.Status.ACTIVE,
+            ).distinct()
+
+        return BoardingHouse.objects.none()
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["is_owner"] = self.request.user.role == CustomUser.Role.OWNER
+        context["announcements"] = self.object.announcements.select_related(
+            "posted_by"
+        )[:5]
+        return context
+
+
+class AnnouncementListView(LoginRequiredMixin, ListView):
+    model = Announcement
+    template_name = "dashboard/announcement_list.html"
+    context_object_name = "announcements"
+    paginate_by = 20
+
+    def get_queryset(self):
+        user = self.request.user
+        announcements = Announcement.objects.select_related("house", "posted_by")
+        if user.role == CustomUser.Role.OWNER:
+            owner = Owner.objects.filter(user=user).first()
+            if owner is None:
+                return announcements.none()
+            return announcements.filter(house__owner=owner)
+
+        if user.role == CustomUser.Role.STUDENT:
+            student = Student.objects.filter(user=user).first()
+            if student is None:
+                return announcements.none()
+            return announcements.filter(
+                house__rooms__tenancies__student=student,
+                house__rooms__tenancies__status=Tenancy.Status.ACTIVE,
+            ).distinct()
+
+        return announcements.none()
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["is_owner"] = self.request.user.role == CustomUser.Role.OWNER
+        return context
+
+
+class AnnouncementCreateView(
+    OwnerRequiredMixin, SuccessMessageMixin, CreateView
+):
+    model = Announcement
+    form_class = AnnouncementForm
+    template_name = "dashboard/announcement_form.html"
+    success_url = reverse_lazy("announcement_list")
+    success_message = "Announcement posted successfully."
+
+    def get_form_kwargs(self):
+        kwargs = super().get_form_kwargs()
+        kwargs["owner"] = self.get_owner_profile()
+        return kwargs
+
+    def form_valid(self, form):
+        form.instance.posted_by = self.get_owner_profile()
+        return super().form_valid(form)
+
+
+class AnnouncementUpdateView(
+    OwnerRequiredMixin, SuccessMessageMixin, UpdateView
+):
+    model = Announcement
+    form_class = AnnouncementForm
+    template_name = "dashboard/announcement_form.html"
+    success_url = reverse_lazy("announcement_list")
+    success_message = "Announcement updated successfully."
+
+    def get_queryset(self):
+        return Announcement.objects.filter(house__owner=self.get_owner_profile())
+
+    def get_form_kwargs(self):
+        kwargs = super().get_form_kwargs()
+        kwargs["owner"] = self.get_owner_profile()
+        return kwargs
+
+
+class AnnouncementDeleteView(
+    OwnerRequiredMixin, SuccessMessageMixin, DeleteView
+):
+    model = Announcement
+    template_name = "dashboard/confirm_delete.html"
+    success_url = reverse_lazy("announcement_list")
+    success_message = "Announcement deleted successfully."
+
+    def get_queryset(self):
+        return Announcement.objects.filter(house__owner=self.get_owner_profile())
+
+
 # ============================================================================
 # Boarding House CRUD Views
 # ============================================================================
-
-class BoardingHouseListView(OwnerRequiredMixin, ListView):
-    model = BoardingHouse
-    template_name = "dashboard/boarding_house_list.html"
-    context_object_name = "houses"
-    paginate_by = 10
-
-    def get_queryset(self):
-        owner = self.get_owner_profile()
-        rooms = (
-            Room.objects.filter(house__owner=owner)
-            .annotate(
-                active_tenant_count=Count(
-                    "tenancies",
-                    filter=Q(tenancies__status=Tenancy.Status.ACTIVE),
-                )
-            )
-            .order_by("room_number", "room_id")
-        )
-        return (
-            BoardingHouse.objects.filter(owner=owner)
-            .prefetch_related(Prefetch("rooms", queryset=rooms))
-            .annotate(
-                room_count=Count("rooms", distinct=True),
-                available_room_count=Count(
-                    "rooms",
-                    filter=Q(rooms__status=Room.Status.AVAILABLE),
-                    distinct=True,
-                ),
-                occupied_room_count=Count(
-                    "rooms",
-                    filter=Q(rooms__status=Room.Status.OCCUPIED),
-                    distinct=True,
-                ),
-                active_tenant_count=Count(
-                    "rooms__tenancies",
-                    filter=Q(rooms__tenancies__status=Tenancy.Status.ACTIVE),
-                    distinct=True,
-                ),
-            )
-            .order_by("name", "house_id")
-        )
 
 
 class BoardingHouseCreateView(
@@ -283,7 +373,7 @@ class BoardingHouseCreateView(
     model = BoardingHouse
     form_class = BoardingHouseForm
     template_name = "dashboard/boarding_house_form.html"
-    success_url = reverse_lazy("boarding_house_list")
+    success_url = reverse_lazy("dashboard")
     success_message = "Boarding house added successfully."
 
     def form_valid(self, form):
@@ -297,7 +387,7 @@ class BoardingHouseUpdateView(
     model = BoardingHouse
     form_class = BoardingHouseForm
     template_name = "dashboard/boarding_house_form.html"
-    success_url = reverse_lazy("boarding_house_list")
+    success_url = reverse_lazy("dashboard")
     success_message = "Boarding house updated successfully."
 
     def get_queryset(self):
@@ -309,7 +399,7 @@ class BoardingHouseDeleteView(
 ):
     model = BoardingHouse
     template_name = "dashboard/confirm_delete.html"
-    success_url = reverse_lazy("boarding_house_list")
+    success_url = reverse_lazy("dashboard")
     success_message = "Boarding house deleted successfully."
 
     def get_queryset(self):
@@ -329,12 +419,62 @@ class BoardingHouseDeleteView(
 # Room CRUD Views
 # ============================================================================
 
+class RoomListView(OwnerRequiredMixin, ListView):
+    model = Room
+    template_name = "dashboard/room_list.html"
+    context_object_name = "rooms"
+    paginate_by = 20
+
+    def get_owner(self):
+        if not hasattr(self, "_room_owner"):
+            self._room_owner = self.get_owner_profile()
+        return self._room_owner
+
+    def get_filter_form(self):
+        if not hasattr(self, "_room_filter_form"):
+            self._room_filter_form = RoomManagementFilterForm(
+                self.request.GET, owner=self.get_owner()
+            )
+        return self._room_filter_form
+
+    def get_queryset(self):
+        queryset = (
+            Room.objects.filter(house__owner=self.get_owner())
+            .select_related("house")
+            .annotate(
+                active_tenant_count=Count(
+                    "tenancies",
+                    filter=Q(tenancies__status=Tenancy.Status.ACTIVE),
+                )
+            )
+            .order_by("house__name", "room_number", "room_id")
+        )
+        filters = self.get_filter_form()
+        if not filters.is_valid():
+            return queryset.none()
+
+        house = filters.cleaned_data.get("house")
+        status = filters.cleaned_data.get("status")
+        if house:
+            queryset = queryset.filter(house=house)
+        if status:
+            queryset = queryset.filter(status=status)
+        return queryset
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["filter_form"] = self.get_filter_form()
+        query_params = self.request.GET.copy()
+        query_params.pop("page", None)
+        context["pagination_query"] = query_params.urlencode()
+        return context
+
 
 class RoomCreateView(OwnerRequiredMixin, SuccessMessageMixin, CreateView):
     model = Room
     form_class = RoomForm
     template_name = "dashboard/room_form.html"
-    success_url = reverse_lazy("dashboard")
+    success_url = reverse_lazy("room_list")
     success_message = "Room added successfully."
 
     def get_form_kwargs(self):
@@ -354,7 +494,7 @@ class RoomUpdateView(OwnerRequiredMixin, SuccessMessageMixin, UpdateView):
     model = Room
     form_class = RoomForm
     template_name = "dashboard/room_form.html"
-    success_url = reverse_lazy("dashboard")
+    success_url = reverse_lazy("room_list")
     success_message = "Room updated successfully."
 
     def get_queryset(self):
@@ -369,7 +509,7 @@ class RoomUpdateView(OwnerRequiredMixin, SuccessMessageMixin, UpdateView):
 class RoomDeleteView(OwnerRequiredMixin, SuccessMessageMixin, DeleteView):
     model = Room
     template_name = "dashboard/confirm_delete.html"
-    success_url = reverse_lazy("dashboard")
+    success_url = reverse_lazy("room_list")
     success_message = "Room deleted successfully."
 
     def get_queryset(self):
@@ -472,7 +612,12 @@ class EndTenancyView(OwnerRequiredMixin, View):
 
     def get(self, request, pk):
         tenancy = self.get_tenancy(pk)
-        form = EndTenancyForm(initial={"end_date": timezone.now().date()})
+        if tenancy.status == Tenancy.Status.ENDED:
+            messages.info(request, "This tenancy has already ended.")
+            return redirect("admin_panel")
+        form = EndTenancyForm(
+            tenancy=tenancy, initial={"end_date": timezone.localdate()}
+        )
         return render(
             request,
             self.template_name,
@@ -481,7 +626,10 @@ class EndTenancyView(OwnerRequiredMixin, View):
 
     def post(self, request, pk):
         tenancy = self.get_tenancy(pk)
-        form = EndTenancyForm(request.POST)
+        if tenancy.status == Tenancy.Status.ENDED:
+            messages.info(request, "This tenancy has already ended.")
+            return redirect("admin_panel")
+        form = EndTenancyForm(request.POST, tenancy=tenancy)
         if form.is_valid():
             end_date = form.cleaned_data["end_date"]
             tenancy.end_tenancy(end_date=end_date)
@@ -520,8 +668,7 @@ class BillListView(OwnerRequiredMixin, TemplateView):
         )
 
         for bill in bills:
-            bill.update_status(save=True)
-            check_and_create_bill_reminders(bill)
+            refresh_bill_status(bill)
 
         status_filter = self.request.GET.get("status")
         if status_filter and status_filter in Bill.Status.values:
@@ -615,14 +762,16 @@ class BillDetailView(OwnerRequiredMixin, DetailView):
 
     def get_object(self, queryset=None):
         bill = super().get_object(queryset)
-        bill.update_status(save=True)
-        check_and_create_bill_reminders(bill)
+        refresh_bill_status(bill)
         return bill
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["item_form"] = BillItemForm()
-        context["payment_form"] = PaymentForm(bill=self.object)
+        context["payment_form"] = PaymentForm(
+            bill=self.object,
+            initial={"idempotency_key": uuid.uuid4().hex},
+        )
         return context
 
 
@@ -652,6 +801,11 @@ class BillUpdateView(OwnerRequiredMixin, SuccessMessageMixin, UpdateView):
             )
             return redirect("bill_detail", pk=bill.pk)
         return super().dispatch(request, *args, **kwargs)
+
+    def form_valid(self, form):
+        response = super().form_valid(form)
+        refresh_bill_status(self.object)
+        return response
 
     def get_success_url(self):
         return reverse_lazy("bill_detail", kwargs={"pk": self.object.pk})
@@ -747,13 +901,21 @@ class BillItemDeleteView(OwnerRequiredMixin, View):
 
 
 class PaymentCreateView(OwnerRequiredMixin, View):
+    @transaction.atomic
     def post(self, request, pk):
         bill = get_object_or_404(
-            Bill.objects.filter(
+            Bill.objects.select_for_update().filter(
                 tenancy__room__house__owner=self.get_owner_profile()
             ),
             pk=pk,
         )
+        raw_key = (request.POST.get("idempotency_key") or "").strip()
+        if raw_key and Payment.objects.filter(idempotency_key=raw_key).exists():
+            messages.info(
+                request, "This payment submission was already processed."
+            )
+            return redirect("bill_detail", pk=bill.pk)
+
         if bill.status == Bill.Status.VOID:
             messages.error(request, "Cannot record payments on a Void bill.")
             return redirect("bill_detail", pk=bill.pk)
@@ -767,8 +929,14 @@ class PaymentCreateView(OwnerRequiredMixin, View):
             payment = form.save(commit=False)
             payment.bill = bill
             payment.recorded_by = self.get_owner_profile()
+            payment.idempotency_key = form.cleaned_data.get("idempotency_key")
             try:
                 payment.save()  # Auto updates bill status (BR-035)
+            except IntegrityError:
+                messages.info(
+                    request, "This payment submission was already processed."
+                )
+                return redirect("bill_detail", pk=bill.pk)
             except ValidationError as error:
                 for message in error.messages:
                     messages.error(request, message)
@@ -800,52 +968,102 @@ class PaymentDeleteView(OwnerRequiredMixin, View):
 # ============================================================================
 
 
-class StudentBillListView(StudentRequiredMixin, TemplateView):
+class StudentBillListView(StudentRequiredMixin, ListView):
     template_name = "dashboard/student_bill_list.html"
+    context_object_name = "bills"
+    paginate_by = 25
+
+    def get_student_profile(self):
+        return getattr(self.request.user, "student_profile", None)
+
+    def get_student_bills(self):
+        student = self.get_student_profile()
+        if student is None:
+            return Bill.objects.none()
+        return Bill.objects.filter(tenancy__student=student)
+
+    def get_queryset(self):
+        student_bills = self.get_student_bills()
+        refresh_cutoff = timezone.now().date() + timedelta(days=3)
+        for bill in (
+            student_bills.exclude(
+                status__in=[Bill.Status.PAID, Bill.Status.VOID]
+            )
+            .filter(due_date__lte=refresh_cutoff)
+            .select_related(
+                "tenancy__student", "tenancy__room", "tenancy__room__house"
+            )
+            .prefetch_related("payments")
+            .iterator(chunk_size=100)
+        ):
+            refresh_bill_status(bill)
+
+        payment_total = Coalesce(
+            Sum("payments__amount_paid"),
+            Value(Decimal("0.00")),
+            output_field=DecimalField(max_digits=10, decimal_places=2),
+        )
+        return (
+            student_bills.select_related(
+                "tenancy",
+                "tenancy__room",
+                "tenancy__room__house",
+            )
+            .annotate(
+                history_total_paid=payment_total,
+                history_balance=Case(
+                    When(
+                        status=Bill.Status.VOID,
+                        then=Value(Decimal("0.00")),
+                    ),
+                    default=F("total_amount") - F("history_total_paid"),
+                    output_field=DecimalField(
+                        max_digits=10,
+                        decimal_places=2,
+                    ),
+                ),
+            )
+            .order_by("-period_start", "-bill_id")
+        )
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        user = self.request.user
-        if not hasattr(user, "student_profile"):
-            student, _ = Student.objects.get_or_create(
-                user=user,
-                defaults={
-                    "full_name": user.get_full_name() or user.username,
-                    "contact_no": (user.contact_number or "")[:20],
-                },
-            )
-        else:
-            student = user.student_profile
-
-        # BR-037 & BR-038: All bills across current and previous tenancies
-        bills = (
-            Bill.objects.filter(tenancy__student=student)
-            .select_related("tenancy", "tenancy__room", "tenancy__room__house")
-            .prefetch_related("items", "payments")
-            .order_by("-due_date")
+        summary = {
+            "active_count": 0,
+            "settled_count": 0,
+            "total_due": Decimal("0.00"),
+        }
+        active_statuses = {
+            Bill.Status.UNPAID,
+            Bill.Status.PARTIAL,
+            Bill.Status.OVERDUE,
+        }
+        settled_statuses = {Bill.Status.PAID, Bill.Status.VOID}
+        payment_total = Coalesce(
+            Sum("payments__amount_paid"),
+            Value(Decimal("0.00")),
+            output_field=DecimalField(max_digits=10, decimal_places=2),
         )
+        for row in (
+            self.get_student_bills()
+            .values("bill_id", "status", "total_amount")
+            .annotate(total_paid=payment_total)
+            .iterator(chunk_size=500)
+        ):
+            if row["status"] in active_statuses:
+                summary["active_count"] += 1
+                summary["total_due"] += max(
+                    0, row["total_amount"] - row["total_paid"]
+                )
+            elif row["status"] in settled_statuses:
+                summary["settled_count"] += 1
 
-        for b in bills:
-            b.update_status(save=True)
-            check_and_create_bill_reminders(b)
-
-        active_bills = [
-            b
-            for b in bills
-            if b.status
-            in [Bill.Status.UNPAID, Bill.Status.PARTIAL, Bill.Status.OVERDUE]
-        ]
-        settled_bills = [
-            b
-            for b in bills
-            if b.status in [Bill.Status.PAID, Bill.Status.VOID]
-        ]
-
-        total_due = sum(b.balance_remaining for b in active_bills)
-
-        context["active_bills"] = active_bills
-        context["settled_bills"] = settled_bills
-        context["total_due"] = total_due
+        context["active_bills_count"] = summary["active_count"]
+        context["settled_bills_count"] = summary["settled_count"]
+        context["total_bill_count"] = (
+            summary["active_count"] + summary["settled_count"]
+        )
+        context["total_due"] = summary["total_due"]
         return context
 
 
@@ -863,12 +1081,185 @@ class StudentBillDetailView(StudentRequiredMixin, DetailView):
             Bill.objects.filter(tenancy__student=student)
             .select_related(
                 "tenancy",
+                "tenancy__student",
+                "tenancy__student__user",
                 "tenancy__room",
                 "tenancy__room__house",
                 "created_by",
             )
             .prefetch_related("items", "payments")
         )
+
+    def get_object(self, queryset=None):
+        bill = super().get_object(queryset)
+        refresh_bill_status(bill)
+        return bill
+
+
+class StudentBillStatementDownloadView(StudentBillDetailView):
+    def get(self, request, *args, **kwargs):
+        self.object = self.get_object()
+        bill = self.object
+        styles = getSampleStyleSheet()
+        buffer = BytesIO()
+        document = SimpleDocTemplate(
+            buffer,
+            pagesize=A4,
+            leftMargin=15 * mm,
+            rightMargin=15 * mm,
+            topMargin=15 * mm,
+            bottomMargin=15 * mm,
+            title=f"PUYO Bill Statement #{bill.bill_id}",
+            author="PUYO",
+        )
+        story = [
+            Paragraph("PUYO - Statement of Account", styles["Title"]),
+            Spacer(1, 4 * mm),
+            Paragraph(f"Bill #{bill.bill_id}", styles["Heading2"]),
+        ]
+
+        statement_details = [
+            ("Student", bill.tenancy.student.full_name),
+            ("Email", bill.tenancy.student.user.email),
+            ("Property", bill.tenancy.room.house.name),
+            ("Room", bill.tenancy.room.room_number),
+            (
+                "Billing Period",
+                f"{bill.period_start.isoformat()} to {bill.period_end.isoformat()}",
+            ),
+            ("Due Date", bill.due_date.isoformat()),
+            ("Payment Status", bill.get_status_display()),
+            ("Total Amount", f"PHP {bill.total_amount:,.2f}"),
+            ("Total Paid", f"PHP {bill.total_payments:,.2f}"),
+            ("Amount Due", f"PHP {bill.balance_remaining:,.2f}"),
+        ]
+        detail_rows = [
+            [
+                Paragraph(f"<b>{escape(label)}</b>", styles["BodyText"]),
+                Paragraph(escape(str(value)), styles["BodyText"]),
+            ]
+            for label, value in statement_details
+        ]
+        story.extend(
+            [
+                Table(
+                    detail_rows,
+                    colWidths=[38 * mm, 142 * mm],
+                    style=TableStyle(
+                        [
+                            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                        ]
+                    ),
+                ),
+                Spacer(1, 6 * mm),
+                Paragraph("Itemized Charges", styles["Heading2"]),
+            ]
+        )
+
+        charge_rows = [["Category", "Description", "Amount (PHP)"]]
+        charge_rows.extend(
+            [
+                [
+                    Paragraph(
+                        escape(item.get_charge_type_display()),
+                        styles["BodyText"],
+                    ),
+                    Paragraph(escape(item.description or "-"), styles["BodyText"]),
+                    f"{item.amount:,.2f}",
+                ]
+                for item in bill.items.all()
+            ]
+        )
+        story.extend(
+            [
+                Table(
+                    charge_rows,
+                    colWidths=[35 * mm, 100 * mm, 45 * mm],
+                    repeatRows=1,
+                    style=TableStyle(
+                        [
+                            (
+                                "BACKGROUND",
+                                (0, 0),
+                                (-1, 0),
+                                colors.HexColor("#e2e8f0"),
+                            ),
+                            (
+                                "GRID",
+                                (0, 0),
+                                (-1, -1),
+                                0.5,
+                                colors.HexColor("#cbd5e1"),
+                            ),
+                            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                            ("ALIGN", (2, 1), (2, -1), "RIGHT"),
+                            ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                            ("TOPPADDING", (0, 0), (-1, -1), 6),
+                        ]
+                    ),
+                ),
+                Spacer(1, 6 * mm),
+                Paragraph("Payment Records", styles["Heading2"]),
+            ]
+        )
+
+        payment_rows = [
+            ["Receipt #", "Date Paid", "Method", "Remarks", "Amount (PHP)"]
+        ]
+        payment_rows.extend(
+            [
+                [
+                    f"#{payment.payment_id}",
+                    payment.payment_date.isoformat(),
+                    Paragraph(
+                        escape(payment.get_method_display()),
+                        styles["BodyText"],
+                    ),
+                    Paragraph(escape(payment.remarks or "-"), styles["BodyText"]),
+                    f"{payment.amount_paid:,.2f}",
+                ]
+                for payment in bill.payments.all()
+            ]
+        )
+        if len(payment_rows) == 1:
+            payment_rows.append(["", "", "", "No payments recorded", ""])
+        story.append(
+            Table(
+                payment_rows,
+                colWidths=[20 * mm, 32 * mm, 32 * mm, 64 * mm, 32 * mm],
+                repeatRows=1,
+                style=TableStyle(
+                    [
+                        (
+                            "BACKGROUND",
+                            (0, 0),
+                            (-1, 0),
+                            colors.HexColor("#e2e8f0"),
+                        ),
+                        (
+                            "GRID",
+                            (0, 0),
+                            (-1, -1),
+                            0.5,
+                            colors.HexColor("#cbd5e1"),
+                        ),
+                        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                        ("ALIGN", (4, 1), (4, -1), "RIGHT"),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                        ("TOPPADDING", (0, 0), (-1, -1), 6),
+                    ]
+                ),
+            )
+        )
+
+        document.build(story)
+        response = HttpResponse(buffer.getvalue(), content_type="application/pdf")
+        response["Content-Disposition"] = (
+            f'attachment; filename="puyo-bill-statement-{bill.bill_id}.pdf"'
+        )
+        response["Cache-Control"] = "private, no-store"
+        return response
 
 
 class NotificationListView(StudentRequiredMixin, TemplateView):
@@ -880,7 +1271,11 @@ class NotificationListView(StudentRequiredMixin, TemplateView):
         if student:
             notifications = (
                 Notification.objects.filter(student=student)
-                .select_related("bill", "bill__tenancy__room")
+                .select_related(
+                    "bill",
+                    "bill__tenancy__room",
+                    "bill__tenancy__room__house",
+                )
                 .order_by("-scheduled_at")
             )
         else:

@@ -1,0 +1,59 @@
+{% extends 'base.html' %}
+
+{% block title %}{{ house.name }} | Boarding House Information{% endblock %}
+
+{% block content %}
+<section class="card">
+    <p class="eyebrow">{% if is_owner %}Owner dashboard{% else %}Your accommodation{% endif %}</p>
+    <h1>{{ house.name }}</h1>
+
+    <div class="subcard">
+        <h2>Boarding House Information</h2>
+        <dl class="profile-details">
+            <div>
+                <dt>Address</dt>
+                <dd>{{ house.address }}</dd>
+            </div>
+            <div>
+                <dt>House Rules &amp; Policies</dt>
+                <dd>
+                    {% if house.house_rules %}
+                        <div style="white-space: pre-line;">{{ house.house_rules }}</div>
+                    {% else %}
+                        No house rules have been added.
+                    {% endif %}
+                </dd>
+            </div>
+        </dl>
+    </div>
+
+    <div class="subcard">
+        <div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap;">
+            <h2>Announcements</h2>
+            <a href="{% url 'announcement_list' %}">View all announcements</a>
+        </div>
+        {% if announcements %}
+            {% for announcement in announcements %}
+                <article style="border-top: 1px solid #e2e8f0; padding-top: 1rem; margin-top: 1rem;">
+                    <p class="eyebrow">{{ announcement.posted_at|date:"N j, Y, P" }}</p>
+                    <h3>{{ announcement.title }}</h3>
+                    <div style="white-space: pre-line;">{{ announcement.content }}</div>
+                </article>
+            {% endfor %}
+        {% else %}
+            <p>No announcements have been posted for this boarding house.</p>
+        {% endif %}
+        {% if is_owner %}
+            <a class="button" href="{% url 'announcement_add' %}">Post an Announcement</a>
+        {% endif %}
+    </div>
+
+    <div class="actions-row">
+        {% if is_owner %}
+            <a class="button" href="{% url 'boarding_house_edit' house.pk %}">Edit Information</a>
+            <a class="button button-danger" href="{% url 'boarding_house_delete' house.pk %}">Delete Boarding House</a>
+        {% endif %}
+        <a class="button button-secondary" href="{% url 'dashboard' %}">Back to Dashboard</a>
+    </div>
+</section>
+{% endblock %}

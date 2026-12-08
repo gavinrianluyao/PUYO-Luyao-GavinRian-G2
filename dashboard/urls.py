@@ -1,6 +1,10 @@
 from django.urls import path
 from .views import (
     AdminPanelView,
+    AnnouncementCreateView,
+    AnnouncementDeleteView,
+    AnnouncementListView,
+    AnnouncementUpdateView,
     BillCreateView,
     BillDetailView,
     BillItemCreateView,
@@ -10,7 +14,7 @@ from .views import (
     BillVoidView,
     BoardingHouseCreateView,
     BoardingHouseDeleteView,
-    BoardingHouseListView,
+    BoardingHouseDetailView,
     BoardingHouseUpdateView,
     DashboardView,
     EndTenancyView,
@@ -21,9 +25,11 @@ from .views import (
     RoomAssignmentView,
     RoomCreateView,
     RoomDeleteView,
+    RoomListView,
     RoomUpdateView,
     StudentBillDetailView,
     StudentBillListView,
+    StudentBillStatementDownloadView,
     TenancyDeleteView,
     TenancyUpdateView,
 )
@@ -31,16 +37,37 @@ from .views import (
 urlpatterns = [
     path("", DashboardView.as_view(), name="dashboard"),
     path("admin-panel/", AdminPanelView.as_view(), name="admin_panel"),
-    # Boarding House CRUD
+    # House announcements
     path(
-        "boarding-houses/",
-        BoardingHouseListView.as_view(),
-        name="boarding_house_list",
+        "announcements/",
+        AnnouncementListView.as_view(),
+        name="announcement_list",
     ),
+    path(
+        "announcements/add/",
+        AnnouncementCreateView.as_view(),
+        name="announcement_add",
+    ),
+    path(
+        "announcements/<int:pk>/edit/",
+        AnnouncementUpdateView.as_view(),
+        name="announcement_edit",
+    ),
+    path(
+        "announcements/<int:pk>/delete/",
+        AnnouncementDeleteView.as_view(),
+        name="announcement_delete",
+    ),
+    # Boarding House CRUD
     path(
         "boarding-houses/add/",
         BoardingHouseCreateView.as_view(),
         name="boarding_house_add",
+    ),
+    path(
+        "boarding-houses/<int:pk>/",
+        BoardingHouseDetailView.as_view(),
+        name="boarding_house_detail",
     ),
     path(
         "boarding-houses/<int:pk>/edit/",
@@ -53,6 +80,7 @@ urlpatterns = [
         name="boarding_house_delete",
     ),
     # Room CRUD
+    path("rooms/", RoomListView.as_view(), name="room_list"),
     path("rooms/add/", RoomCreateView.as_view(), name="room_add"),
     path("rooms/<int:pk>/edit/", RoomUpdateView.as_view(), name="room_edit"),
     path(
@@ -105,6 +133,11 @@ urlpatterns = [
     ),
     # Student Billing Views
     path("my-bills/", StudentBillListView.as_view(), name="student_bill_list"),
+    path(
+        "my-bills/<int:pk>/statement.pdf",
+        StudentBillStatementDownloadView.as_view(),
+        name="student_bill_statement",
+    ),
     path(
         "my-bills/<int:pk>/",
         StudentBillDetailView.as_view(),
