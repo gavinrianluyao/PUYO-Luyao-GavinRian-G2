@@ -313,6 +313,11 @@ class Tenancy(models.Model):
 
 
 
+class BillQuerySet(models.QuerySet):
+    def delete(self):
+        raise ValidationError("Bills cannot be deleted; mark them as void.")
+
+
 class Bill(models.Model):
     class Status(models.TextChoices):
         UNPAID = "UNPAID", "Unpaid"
@@ -348,6 +353,8 @@ class Bill(models.Model):
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    objects = BillQuerySet.as_manager()
 
     class Meta:
         db_table = "dashboard_bill"
@@ -436,6 +443,18 @@ class Bill(models.Model):
 
     def clean(self):
         super().clean()
+        if (
+            self.tenancy_id
+            and self.created_by_id
+            and self.created_by_id != self.tenancy.room.house.owner_id
+        ):
+            raise ValidationError(
+                {
+                    "created_by": (
+                        "A bill must be issued by the owner of the tenancy's boarding house."
+                    )
+                }
+            )
         # BR-024: The due date of a bill cannot be earlier than the start of its billing period.
         if (
             self.due_date
@@ -472,12 +491,87 @@ class Bill(models.Model):
                     "A bill already exists for this tenancy during this billing period (BR-027). Add additional charges as bill items instead."
                 )
 
+    @transaction.atomic
+    def save(self, *args, **kwargs):
+        original = None
+        if self.pk:
+            original = type(self).objects.select_for_update().filter(
+                pk=self.pk
+            ).first()
+
+        if original is not None:
+            protected_fields = (
+                "tenancy_id",
+                "created_by_id",
+                "period_start",
+                "period_end",
+                "due_date",
+                "total_amount",
+            )
+            if original.status in (self.Status.PAID, self.Status.VOID) and any(
+                getattr(original, field) != getattr(self, field)
+                for field in protected_fields
+            ):
+                raise ValidationError(
+                    "A fully paid or void bill cannot be edited (BR-028)."
+                )
+            if original.status == self.Status.VOID and self.status != self.Status.VOID:
+                raise ValidationError("A void bill cannot be reopened.")
+
+        self.full_clean()
+        if self.status != self.Status.VOID:
+            total_paid = self.total_payments if self.pk else Decimal("0.00")
+            today = timezone.localdate()
+            if self.total_amount > 0 and total_paid >= self.total_amount:
+                self.status = self.Status.PAID
+            elif total_paid > 0:
+                self.status = (
+                    self.Status.OVERDUE
+                    if self.due_date < today
+                    else self.Status.PARTIAL
+                )
+            else:
+                self.status = (
+                    self.Status.OVERDUE
+                    if self.due_date < today
+                    else self.Status.UNPAID
+                )
+
+        update_fields = kwargs.get("update_fields")
+        if (
+            original is not None
+            and update_fields is not None
+            and self.status != original.status
+        ):
+            kwargs["update_fields"] = set(update_fields) | {"status"}
+
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Bills cannot be deleted; mark them as void.")
+
 
 def _sync_bill_state(original, current):
     if original is not None and original is not current:
         original.total_amount = current.total_amount
         original.status = current.status
         original.updated_at = current.updated_at
+
+
+class BillItemQuerySet(models.QuerySet):
+    def delete(self):
+        deleted_count = 0
+        deleted_models = {}
+        with transaction.atomic():
+            items = self.select_related("bill").order_by("bill_id", "pk")
+            for item in items:
+                count, models_deleted = item.delete()
+                deleted_count += count
+                for model_name, model_count in models_deleted.items():
+                    deleted_models[model_name] = (
+                        deleted_models.get(model_name, 0) + model_count
+                    )
+        return deleted_count, deleted_models
 
 
 class BillItem(models.Model):
@@ -503,6 +597,8 @@ class BillItem(models.Model):
         decimal_places=2,
         validators=[MinValueValidator(Decimal("0.01"))],
     )
+
+    objects = BillItemQuerySet.as_manager()
 
     class Meta:
         db_table = "dashboard_bill_item"
@@ -564,6 +660,22 @@ class BillItem(models.Model):
         return deleted
 
 
+class PaymentQuerySet(models.QuerySet):
+    def delete(self):
+        deleted_count = 0
+        deleted_models = {}
+        with transaction.atomic():
+            payments = self.select_related("bill").order_by("bill_id", "pk")
+            for payment in payments:
+                count, models_deleted = payment.delete()
+                deleted_count += count
+                for model_name, model_count in models_deleted.items():
+                    deleted_models[model_name] = (
+                        deleted_models.get(model_name, 0) + model_count
+                    )
+        return deleted_count, deleted_models
+
+
 class Payment(models.Model):
     class Method(models.TextChoices):
         CASH = "CASH", "Cash"
@@ -597,6 +709,8 @@ class Payment(models.Model):
         max_length=64, unique=True, null=True, blank=True
     )
     recorded_at = models.DateTimeField(auto_now_add=True)
+
+    objects = PaymentQuerySet.as_manager()
 
     class Meta:
         db_table = "dashboard_payment"
