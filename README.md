@@ -4,6 +4,34 @@ PUYO is a Django application with student and owner accounts, role-specific
 dashboards, and private profile management. Students and boarding house owners
 can register through separate public signup forms.
 
+## Deployment
+
+**Live application:** [https://puyo-xynv.onrender.com/](https://puyo-xynv.onrender.com/)
+
+### Test accounts
+
+These are demo-only credentials for testing the deployed application. Do not
+reuse these passwords for personal accounts.
+
+| Role | Username | Test password |
+| --- | --- | --- |
+| Owner | `testowner` | `OwnerPass123!` |
+| Student | `billstudent` | `StudentPass123!` |
+
+### Render deployment steps
+
+1. Connect the GitHub repository to Render and deploy the `main` branch using
+   the checked-in `render.yaml`.
+2. Use a hosted PostgreSQL database and set `DATABASE_URL` in the Render
+   environment. The database URL is not stored in the repository.
+3. Keep `DEBUG=False`. Render generates `SECRET_KEY`; set `ALLOWED_HOSTS` to
+   `puyo-xynv.onrender.com` and `CSRF_TRUSTED_ORIGINS` to
+   `https://puyo-xynv.onrender.com`.
+4. Render builds the app with
+   `pip install -r requirements.txt && python manage.py collectstatic --noinput && python manage.py migrate`.
+5. Render starts the production app with
+   `gunicorn PUYO.wsgi:application`.
+
 ## Setup
 
 Install dependencies:
