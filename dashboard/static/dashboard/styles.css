@@ -123,6 +123,12 @@ textarea:focus-visible {
     color: #1748b5;
 }
 
+.button-small {
+    min-height: 2rem;
+    padding: 0.4rem 0.55rem;
+    font-size: 0.76rem;
+}
+
 .button-danger {
     background: linear-gradient(135deg, #e45b6c, #c73650);
     box-shadow: 0 8px 18px rgb(197 59 82 / 18%);
@@ -488,6 +494,66 @@ table {
     color: #334865;
     font-size: 0.9rem;
     text-align: left;
+}
+
+.notification-table {
+    table-layout: fixed;
+}
+
+.notification-table th {
+    white-space: normal;
+}
+
+.notification-table th:nth-child(1) { width: 9%; }
+.notification-table th:nth-child(2) { width: 25%; }
+.notification-table th:nth-child(3) { width: 15%; }
+.notification-table th:nth-child(4),
+.notification-table th:nth-child(5) { width: 12%; }
+.notification-table th:nth-child(6) { width: 9%; }
+.notification-table th:nth-child(7) { width: 18%; }
+
+.notification-table td:nth-child(2) {
+    overflow-wrap: anywhere;
+}
+
+.notification-channel {
+    display: block;
+    margin-top: 0.3rem;
+    color: var(--muted);
+    font-size: 0.76rem;
+}
+
+.notification-table td:nth-child(4),
+.notification-table td:nth-child(5) {
+    white-space: nowrap;
+}
+
+.notification-unread-row {
+    background: var(--blue-soft);
+}
+
+.notification-read {
+    color: var(--muted);
+    font-size: 0.85rem;
+}
+
+.notification-unread {
+    color: var(--blue-dark);
+}
+
+.notification-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+.notification-actions form {
+    margin: 0;
+}
+
+.notification-actions .button {
+    white-space: nowrap;
 }
 
 th,
@@ -962,6 +1028,10 @@ form p > span {
     .table-wrap {
         margin-right: -0.25rem;
         margin-left: -0.25rem;
+    }
+
+    .notification-table {
+        min-width: 48rem;
     }
 
     th,

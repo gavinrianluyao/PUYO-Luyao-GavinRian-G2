@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+
+{% block title %}Access denied | PUYO{% endblock %}
+
+{% block content %}
+<section class="card" role="alert" aria-labelledby="error-title">
+    <p class="eyebrow">403 - Access denied</p>
+    <h1 id="error-title">You don't have permission to view this page</h1>
+    <p>Sign in with an account that has access, or return to your dashboard.</p>
+    <div class="actions-row">
+        <a class="button button-secondary" href="{% url 'dashboard' %}">Return to PUYO</a>
+    </div>
+</section>
+{% endblock %}
