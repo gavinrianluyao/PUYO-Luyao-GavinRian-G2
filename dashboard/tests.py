@@ -18,6 +18,30 @@ from dashboard.forms import TenancyUpdateForm
 from dashboard.models import Announcement, BoardingHouse, Room, Tenancy
 
 
+class CustomErrorPageTests(TestCase):
+    @override_settings(DEBUG=False, ALLOWED_HOSTS=["testserver"])
+    def test_bad_request_uses_custom_template(self):
+        response = self.client.get("/", HTTP_HOST="invalid.example")
+
+        self.assertEqual(response.status_code, 400)
+        self.assertContains(response, "400 - Bad request", status_code=400)
+
+    @override_settings(DEBUG=False)
+    def test_permission_denied_uses_custom_template(self):
+        student = CustomUser.objects.create_user(
+            username="errorpagestudent",
+            email="errorpagestudent@example.com",
+            password="StudentPassword123!",
+            role=CustomUser.Role.STUDENT,
+        )
+        self.client.force_login(student)
+
+        response = self.client.get(reverse("admin_panel"))
+
+        self.assertEqual(response.status_code, 403)
+        self.assertContains(response, "403 - Access denied", status_code=403)
+
+
 class AnnouncementTests(TestCase):
     def setUp(self):
         self.owner_user = CustomUser.objects.create_user(

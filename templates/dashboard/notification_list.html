@@ -10,7 +10,7 @@
 
     {% if notifications %}
         <div class="table-wrap">
-            <table>
+            <table class="notification-table">
                 <thead>
                     <tr>
                         <th>Type</th>
@@ -18,14 +18,13 @@
                         <th>Room / Property</th>
                         <th>Due Date</th>
                         <th>Date Notified</th>
-                        <th>Channel</th>
                         <th>Status</th>
                         <th>Action</th>
                     </tr>
                 </thead>
                 <tbody>
                     {% for notif in notifications %}
-                        <tr style="{% if not notif.is_read %}background: #f0fdf4; font-weight: 500;{% endif %}">
+                        <tr{% if not notif.is_read %} class="notification-unread-row"{% endif %}>
                             <td>
                                 {% if notif.type == 'OVERDUE' %}
                                     <span class="badge badge-overdue">Overdue</span>
@@ -33,25 +32,27 @@
                                     <span class="badge badge-unpaid">Upcoming</span>
                                 {% endif %}
                             </td>
-                            <td>{{ notif.message }}</td>
+                            <td>
+                                {{ notif.message }}
+                                <small class="notification-channel">In-app</small>
+                            </td>
                             <td>Room {{ notif.bill.tenancy.room.room_number }} ({{ notif.bill.tenancy.room.house.name }})</td>
                             <td>{{ notif.bill.due_date }}</td>
                             <td>{{ notif.scheduled_at|date:"M d, Y" }}</td>
-                            <td>In-app</td>
                             <td>
                                 {% if notif.is_read %}
-                                    <span style="color: #64748b; font-size: 0.85rem;">Read</span>
+                                    <span class="notification-read">Read</span>
                                 {% else %}
-                                    <strong style="color: #166534;">Unread</strong>
+                                    <strong class="notification-unread">Unread</strong>
                                 {% endif %}
                             </td>
                             <td>
-                                <div style="display: flex; gap: 0.35rem; align-items: center;">
-                                    <a class="button button-secondary" style="padding: 0.25rem 0.5rem; font-size: 0.75rem;" href="{% url 'student_bill_detail' notif.bill.pk %}">View Bill</a>
+                                <div class="notification-actions">
+                                    <a class="button button-secondary button-small" href="{% url 'student_bill_detail' notif.bill.pk %}">View Bill</a>
                                     {% if not notif.is_read %}
-                                        <form method="post" action="{% url 'notification_read' notif.pk %}" style="display: inline;">
+                                        <form method="post" action="{% url 'notification_read' notif.pk %}">
                                             {% csrf_token %}
-                                            <button type="submit" style="padding: 0.25rem 0.5rem; font-size: 0.75rem; background: #166534;">Mark Read</button>
+                                            <button class="button-small" type="submit">Mark Read</button>
                                         </form>
                                     {% endif %}
                                 </div>
@@ -67,7 +68,7 @@
         </div>
     {% endif %}
 
-    <div style="margin-top: 1.5rem;">
+    <div class="actions-row">
         <a class="button button-secondary" href="{% url 'dashboard' %}">Back to Dashboard</a>
     </div>
 </section>

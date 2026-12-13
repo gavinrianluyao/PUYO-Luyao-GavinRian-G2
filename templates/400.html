@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+
+{% block title %}Bad request | PUYO{% endblock %}
+
+{% block content %}
+<section class="card" role="alert" aria-labelledby="error-title">
+    <p class="eyebrow">400 - Bad request</p>
+    <h1 id="error-title">We couldn't process that request</h1>
+    <p>The request may be invalid. Please check the information and try again.</p>
+    <div class="actions-row">
+        <a class="button button-secondary" href="{% url 'dashboard' %}">Return to PUYO</a>
+    </div>
+</section>
+{% endblock %}
